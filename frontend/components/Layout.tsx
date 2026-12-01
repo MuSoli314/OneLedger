@@ -2,8 +2,10 @@ import { useEffect } from 'react'
 import { Outlet, NavLink } from 'react-router-dom'
 import { ensureHolidayData } from '../data/database'
 import { HOLIDAY_DATA_UPDATED_EVENT } from './HolidayStatusLine'
+import { useAuth } from '../contexts/AuthContext'
 
 export default function Layout() {
+  const { user, signOut } = useAuth()
   // 启动时检查一次节假日数据：静默进行、失败不影响任何功能；同一年 24 小时内最多联网一次。
   // App 开着时不做后台定时（桌面版不常驻），下次启动再查。
   useEffect(() => {
@@ -77,6 +79,20 @@ export default function Layout() {
               设置
             </NavLink>
           </nav>
+
+          {/* 当前账号 + 退出 */}
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:block text-xs text-slate-400 max-w-[160px] truncate" title={user?.email}>
+              {user?.email}
+            </span>
+            <button
+              onClick={() => signOut()}
+              title="退出登录"
+              className="text-xs text-slate-500 hover:text-slate-800 px-2 py-1 rounded-md hover:bg-slate-100 transition-colors"
+            >
+              退出
+            </button>
+          </div>
         </div>
       </header>
 

@@ -1,10 +1,12 @@
 # 📒 一笔 · OneLedger
 
-> 轻量级桌面记账应用 · 支持 Windows / Mac · 另有免费网页版
+> 个人记账应用 · Windows / Mac 桌面版 + 网页版 · 数据云端同步，多端一致
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-一笔（OneLedger）是一款面向个人用户的消费记账软件，支持 **Windows** 和 **Mac** 双平台，同时也提供部署在浏览器里的**网页版**。应用体积小（约 13 MB）、启动快、操作直观，帮助用户轻松记录日常花销并掌握支出情况。
+一笔（OneLedger）是一款面向个人用户的消费记账软件，支持 **Windows** 和 **Mac** 双平台，同时也提供部署在浏览器里的**网页版**。桌面版与网页版共用**同一份云端账本**——在手机上记一笔，电脑打开就能看到；应用体积小（约 13 MB）、启动快、操作直观，帮助用户轻松记录日常花销并掌握支出情况。
+
+> 🔐 使用前需用邮箱注册并登录（邮箱 + 密码）。数据存在你自己的 Supabase 云端账号里，按账号隔离，别人看不到你的账；断网时可打开界面，但读写账目需要联网。
 
 > 🧑‍💻 **开发者/接手项目的人**：先读 [ARCHITECTURE.md](ARCHITECTURE.md)（架构、命名规范、数据流、表结构），再回来对照本文档的功能说明；每个版本的改动记录在 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -61,10 +63,12 @@
 ### 📤 数据导出
 - 一键导出全部消费记录为 CSV（含收支类型、是否非日常列），Excel / WPS 直接打开（已处理 BOM 与转义）
 
-### 🌐 双形态：桌面版 + 网页版
-- 同一套前端代码，桌面版（Tauri）与网页版（浏览器内 SQLite）按环境自动切换数据层
-- 网页版数据存在**各用户自己的浏览器**（IndexedDB），不经过服务器，隐私最好
-- 网页版部署与注意事项见 [WEB_DEPLOY.md](WEB_DEPLOY.md)
+### 🌐 双形态：桌面版 + 网页版，数据云端同步
+- 同一套前端代码，桌面版（Tauri）与网页版跑在浏览器里，**共用同一份云端账本**，多端实时一致
+- 邮箱注册 / 登录（Supabase Auth），数据按账号隔离，只你自己能看到
+- 登录状态会自动记住，下次打开免登录；右上角可查看当前账号、退出登录
+- 新增记录、改分类、调规则等所有改动即时保存到云端；节假日判断仍可离线进行
+- 网页版部署与注意事项见 [WEB_DEPLOY.md](WEB_DEPLOY.md)，云数据库表结构与权限见 `supabase/setup.sql`
 
 ---
 
@@ -92,8 +96,11 @@ backend/target/release/bundle/msi/OneLedger_<版本>_x64.msi
 
 > 也可以从 GitHub Releases 页面直接下载官方构建的安装包（无需自己构建）。
 
+### 注册与登录
+首次打开会看到登录页，点「还没有账号？注册一个」用邮箱 + 密码注册即可。注册后数据自动保存到你的云端账号，桌面版和网页版用同一账号登录就能看到同一份账本。
+
 ### 数据存储
-所有数据存储在本地 SQLite 数据库中，无需联网，隐私安全。
+数据存储在 **Supabase 云端数据库**（免费版），按账号隔离。写入 / 查看账目需要联网；节假日判断使用内置数据，断网也能用。旧版本本地库的数据可通过 `supabase/migrate_local_data.py` 一次性搬到云端。
 
 ---
 
@@ -104,7 +111,8 @@ backend/target/release/bundle/msi/OneLedger_<版本>_x64.msi
 | 桌面外壳 | **Tauri v2**（Rust 后端，crate `one-ledger`） |
 | 前端框架 | **React 19** + **TypeScript** |
 | 样式方案 | **Tailwind CSS v4** |
-| 数据存储 | **SQLite**（桌面：`tauri-plugin-sql`；网页：`sql.js` + IndexedDB） |
+| 数据存储 | **Supabase**（PostgreSQL + 行级安全 RLS），`@supabase/supabase-js` 客户端 |
+| 登录认证 | **Supabase Auth**（邮箱 + 密码），登录守卫在 `main.tsx` 的 `Gate` |
 | 图表库 | **Recharts** |
 | 路由 | **React Router v7** |
 | 拖拽排序 | **@dnd-kit** |
@@ -118,11 +126,14 @@ backend/target/release/bundle/msi/OneLedger_<版本>_x64.msi
 ```
 OneLedger/
 ├── frontend/                     # 前端代码（React + TypeScript，全部业务逻辑）
+│   ├── main.tsx                  # 入口：AuthProvider + 登录守卫 Gate + 三层数据 Provider
+│   ├── App.tsx                   # 路由表（4 个页面共用 Layout）
 │   ├── data/
 │   │   ├── types.ts              # TS 类型定义（与数据库字段同名）
 │   │   ├── categories.ts         # 默认分类 / 支付方式 / 收支类型种子数据
-│   │   ├── database.ts           # ⭐ SQLite 操作（schema 唯一维护处，桌面/网页自适应）
-│   │   ├── webDb.ts              # 网页版数据层（sql.js + IndexedDB）
+│   │   ├── database.ts           # ⭐ 业务数据层（全部读写走 Supabase，SQL 聚合改为前端 JS 计算）
+│   │   ├── supabaseDb.ts         # Supabase 底层封装（统一注入 user_id、错误检查、批量插入）
+│   │   ├── supabase.ts           # Supabase 客户端配置（URL + 公开 key，安全说明见文件头）
 │   │   ├── dateUtils.ts          # 本地日期工具（避免 UTC 时区问题）
 │   │   ├── calcUtils.ts          # 金额表达式解析（+ - * / 与括号，无 eval）
 │   │   ├── reorderUtils.ts       # 拖拽重排通用工具（乐观更新用）
@@ -130,11 +141,13 @@ OneLedger/
 │   │   ├── lunar-javascript.d.ts # lunar-javascript 缺失类型声明补充
 │   │   └── emojis.ts             # emoji 候选列表
 │   ├── contexts/
+│   │   ├── AuthContext.tsx       # ⭐ 登录状态 Context（登录 / 注册 / 退出）
 │   │   ├── CategoryContext.tsx   # 分类数据共享 Context
 │   │   ├── SettingsContext.tsx   # 支付方式 / 收支类型配置 Context
 │   │   └── HomeFilterContext.tsx # 首页筛选状态（切页保留）
 │   ├── components/
-│   │   ├── Layout.tsx            # 应用布局 + 顶部导航
+│   │   ├── LoginPage.tsx         # 登录 / 注册页（未登录时的唯一界面）
+│   │   ├── Layout.tsx            # 应用布局 + 顶部导航（右上角账号 + 退出）
 │   │   ├── MonthOverview.tsx     # 记账页顶部：支出日历 + 黄历卡 + 按天趋势图
 │   │   ├── MonthCalendar.tsx     # 支出日历（42 格热力日历）
 │   │   ├── LunarCard.tsx         # 农历黄历卡（宜/忌）
@@ -163,6 +176,11 @@ OneLedger/
 │       ├── StatsPage.tsx         # 统计页（/stats）
 │       ├── CategoryPage.tsx      # 分类管理（/categories）
 │       └── SettingsPage.tsx      # 设置（/settings）
+├── supabase/                     # 云端数据库脚本（一次性执行 / 运维用）
+│   ├── setup.sql                 # ⭐ 建表 + 字段注释 + 授权 + RLS（新项目首次执行）
+│   ├── disable_email_confirm.sql # 临时关闭邮箱验证（便于验证，含恢复语句）
+│   ├── fix_sequences.sql         # 修复自增序列授权
+│   └── migrate_local_data.py     # 一次性脚本：本地库数据搬到云端
 ├── backend/                      # Rust 原生后端（Tauri 壳，不维护业务逻辑）
 │   ├── src/
 │   ├── capabilities/             # 权限配置
@@ -226,6 +244,7 @@ npm run tauri:build  # 构建桌面安装包
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
+| v2.5.0 | 2026-12-01 | **数据上云**：接入 Supabase，邮箱注册登录后桌面版与网页版共用同一份云端账本；数据层从本地 SQLite 迁到 Supabase、页面组件零改动；新增登录页与登录守卫；本地旧数据可一次性搬迁 |
 | v2.4.0 | 2026-11-09 | 小类默认值升级为**条件规则**（启用勾选 + 条件 + 金额，多选、可叠加、拖拽调优先级；总是/工作日/休息日/每周几/每月几号/每年某日），小类主行去掉「金额」格改为展开规则区，「添加某天」只给有规则命中的小类记账，老库一次性迁移自动生成「总是」规则保持行为不变；新增**节假日数据**（内置导入 + 联网更新 + 状态行），「工作日/休息日」条件据此判断（调休补班算上班）；记账列表新增**金额筛选**（按天/大类/单笔 ≥ 阈值，筛选时列表自动切到对应折叠层级）与**折叠/展开按钮**（点一次走一档），搜索框收窄；记录行内小类下拉支持「＋ 自定义」直接新建小类；删空某天自动补锁收尾成「当天无消费」；修复列表「大类合计」把收入也算进去、与日小计口径不一致的问题 |
 | v2.3.1 | 2026-11-09 | **文档与工程说明发布，无功能改动**：AI 指导改成分层 `AGENTS.md`（根总纲 + 6 个目录级指导）；修复 `ARCHITECTURE.md` 过期内容（补 3 张表 / 5 个文件，纠正日历热力图、行内编辑 Esc 等旧说法） |
 | v2.3.0 | 2026-10-09 | 日期锁（日锁 + 月锁）与「当天无消费」确认：锁定后完全只读、锁住的空白天自动显示为「当天无消费」；两层锁属性独立互不修改、锁定/解锁点一下即生效无确认弹窗；连续无消费日期与未记账快捷行各自折叠；新增即时悬浮提示组件 `HoverTip`；支出日历移除「回本月」按钮 |

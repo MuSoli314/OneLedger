@@ -7,24 +7,30 @@
 
 ---
 
-## 1. 项目形态：一套前端，两种外壳
+## 1. 项目形态：一套前端，两种外壳，一份云端数据
 
 ```
-┌────────────────────────────────────────────────┐
-│             前端（React + TypeScript）          │
-│        同一份代码，运行时按环境切换数据层         │
-│  ┌──────────────────────┐  ┌────────────────┐  │
-│  │ 桌面版（Tauri 窗口）  │  │ 网页版（浏览器）│  │
-│  │ tauri-plugin-sql     │  │ sql.js +       │  │
-│  │ 本地 one_ledger.db   │  │ IndexedDB 持久化│  │
-│  └──────────────────────┘  └────────────────┘  │
-└────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│                 前端（React + TypeScript）            │
+│      同一份代码，桌面版与网页版走完全相同的数据路径      │
+│  ┌──────────────────────┐  ┌────────────────┐        │
+│  │ 桌面版（Tauri 窗口）  │  │ 网页版（浏览器）│        │
+│  └──────────┬───────────┘  └───────┬────────┘        │
+│             └──────────┬───────────┘                 │
+│              AuthContext（邮箱登录）                  │
+│              database.ts → supabaseDb.ts             │
+└─────────────────────────┬────────────────────────────┘
+                          │ HTTPS（@supabase/supabase-js）
+                          ▼
+              Supabase 云端 PostgreSQL
+              （按 user_id 行级隔离，RLS 保护）
 ```
 
-- **桌面版**：`backend/`（Rust/Tauri 壳）+ 前端。数据库是本地 SQLite 文件。
-- **网页版**：只有前端，部署到 Vercel 等静态托管。数据库在**浏览器内**（sql.js 模拟 SQLite，数据写入 IndexedDB）。
-- 两份数据互不相通（本地文件 vs 浏览器）。
-- 判断当前环境：`webDb.ts` 的 `isTauri()`（检测 `__TAURI_INTERNALS__` 全局对象）。
+- **桌面版**：`backend/`（Rust/Tauri 壳）+ 前端。Rust 侧只开窗口，**不再连本地数据库**。
+- **网页版**：只有前端，部署到 Vercel 等静态托管。
+- 两端**共用同一份云端账本**：用同一账号登录，看到的完全一样；数据按 `user_id` 隔离。
+- 登录状态由 `supabase-js` 持久化（浏览器 localStorage / Tauri 窗口），`main.tsx` 的 `Gate` 做守卫：未登录只显示 `LoginPage`，登录后才挂载会读数据的 Provider。
+- 账目读写需联网；节假日判定用 `lunar-javascript` 本地计算，可离线。
 
 ---
 
@@ -32,9 +38,12 @@
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 桌面壳 | **Tauri v2** + Rust（crate `one-ledger`，库 `one_ledger_lib`） | 只负责开窗口 + 提供 SQL 插件，**不碰业务逻辑** |
+| 桌面壳 | **Tauri v2** + Rust（crate `one-ledger`，库 `one_ledger_lib`） | 只负责开窗口，**不碰业务逻辑、不连数据库** |
 | 界面 | **React 19 + TypeScript**（`frontend/`） | 全部业务代码 |
 | 样式 | **Tailwind CSS v4**（`index.css` 的 `@theme` 定义主题色） | 无 tailwind.config.js |
+| 数据库 | **Supabase**（PostgreSQL，免费版） | 云端存储，表结构 / 授权 / RLS 在 `supabase/setup.sql` |
+| 数据访问 | **@supabase/supabase-js** | `database.ts` → `supabaseDb.ts`，业务表自动注入 `user_id` |
+| 登录认证 | **Supabase Auth**（邮箱 + 密码） | `AuthContext.tsx` + `main.tsx` 的 `Gate` 守卫 |
 | 路由 | **React Router v7**（`App.tsx`） | 4 个页面 |
 | 图表 | **Recharts**（`TrendChart.tsx`） | 折线图 |
 | 拖拽 | **@dnd-kit** | 分类/支付方式/收支类型排序 |
@@ -47,11 +56,12 @@
 
 ```
 frontend/
-├── data/                  # 「数据层」：类型、种子、SQL、工具（不依赖 React）
+├── data/                  # 「数据层」：类型、种子、Supabase 读写、工具（不依赖 React）
 │   ├── types.ts           #   TS 类型 + 内置收支类型代号
 │   ├── categories.ts      #   默认分类 / 支付方式 / 收支类型种子 + 非日常预设名单
-│   ├── database.ts        #   ⭐ 唯一 SQL 层：建表(schema 唯一维护处) + 全部 CRUD/统计
-│   ├── webDb.ts           #   网页版数据层：sql.js + IndexedDB + isTauri() 判定
+│   ├── database.ts        #   ⭐ 业务数据层：全部 CRUD/统计（对外函数签名不变，页面直接调）
+│   ├── supabaseDb.ts      #   Supabase 底层封装：自动注入 user_id / 错误检查 / 批量插入
+│   ├── supabase.ts        #   Supabase 客户端：URL + publishable key（禁放 service_role key）
 │   ├── dateUtils.ts       #   本地日期工具（杜绝 UTC 时区 Bug）
 │   ├── calcUtils.ts       #   金额算式解析（+ - * / 括号，递归下降，无 eval）
 │   ├── amountFilter.ts    #   记账列表金额筛选：按天/大类/单笔 + ≥ 阈值（纯函数，含输入净化）
@@ -61,9 +71,10 @@ frontend/
 │   ├── lunarUtils.ts      #   农历/节气/节日/黄历（缓存计算结果）
 │   ├── emojis.ts          #   emoji 候选列表（分类/设置共用）
 │   └── lunar-javascript.d.ts  # 第三方库手写类型声明
-├── contexts/              # 「状态层」：全局共享状态（不直接写 SQL）
+├── contexts/              # 「状态层」：全局共享状态（不直接写数据库）
+│   ├── AuthContext.tsx        #   登录状态：登录 / 注册 / 退出 / 当前用户
 │   ├── CategoryContext.tsx    #   分类树缓存 + 分类增删改/排序封装（操作后自动 refresh）
-│   ├── SettingsContext.tsx    #   支付方式/收支类型配置 + 统计口径（expenseCodes）
+│   ├── SettingsContext.tsx    #   支付方式/收支类型配置（统计口径改由 database.ts 的 JS 聚合保证）
 │   └── HomeFilterContext.tsx  #   首页筛选状态（时间范围/支付方式/分类/金额筛选，切页保留，纯内存）
 ├── components/            # 「视图层」：通用与业务组件
 │   ├── Layout.tsx             #   顶栏导航 + 路由出口
@@ -92,6 +103,7 @@ frontend/
 │   ├── InlineSelect.tsx       #   行内自绘下拉（portal，WebView 兼容）
 │   ├── EmojiPicker.tsx        #   emoji 选择器
 │   ├── HoverTip.tsx           #   即时悬浮提示气泡（CSS 自绘，替代有延迟的原生 title）
+│   ├── LoginPage.tsx          #   登录 / 注册页（未登录时的唯一界面）
 │   └── ConfirmDialog.tsx      #   确认弹窗
 └── pages/                 # 「路由页」：一页一文件，命名一律 XxxPage.tsx
     ├── HomePage.tsx           #   记账页（/）
@@ -109,21 +121,28 @@ frontend/
 ## 4. 数据流
 
 ```
-database.ts（唯一 SQL 层，单例连接，重试 2 次）
-     ▲
-     │ 页面/组件直接调用导出函数（listExpenses / addExpense / getStatsByRange …）
+Supabase 云端 PostgreSQL（按 user_id + RLS 隔离）
+     ▲ HTTPS，@supabase/supabase-js
      │
-CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh()，全局只加载一次）
+supabaseDb.ts（统一注入 user_id、错误检查、批量插入）
      ▲
-     │ useCategories() / useSettings() / useHomeFilter()
+     │ database.ts：CRUD + 前端 JS 聚合（PostgREST 不支持 GROUP BY/strftime）
+     │ 页面/组件直接调用 database.ts 的导出函数
+     │ （listExpenses / addExpense / getStatsByRange …，签名保持不变）
      │
-各页面与组件
+AuthContext（登录态）+ CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh）
+     ▲
+     │ useAuth() / useCategories() / useSettings() / useHomeFilter()
+     │
+各页面与组件（外层 Gate 守卫：未登录只显示 LoginPage）
 ```
 
 规则：
-- **所有 SQL 只能出现在 `database.ts`**，页面禁止写 SQL、禁止直接调 Tauri API。
-- 桌面/网页的差异只隔离在 `webDb.ts`（`DbConnection` 接口形状一致），`database.ts` 无感知。
+- **页面禁止直接调 Supabase 客户端**，所有数据访问走 `database.ts` 的导出函数。
+- **所有 Supabase 调用只在 `supabaseDb.ts`**（统一注入 `user_id`，业务表读自动加过滤，全局表用 `global: true` 跳过）。
+- 桌面/网页**走完全相同的代码路径**，没有环境分支；不再有 `webDb.ts` / `isTauri()` 判定。
 - Context 是「缓存 + 封装」，不是第二套数据访问层。
+- 聚合统计（分组 / 按月 / 排序 / 环比）拉回前端用 JS 按原口径算；插入后用 `.select()` 拿自增 ID。
 
 ---
 
@@ -166,19 +185,25 @@ CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh
 ### 5.4 统计口径（重要）
 
 所有「支出」统计（蓝色概览卡 / 分类排行 / 折线图 / 每日小计 / 支付方式统计）只统计
-`category='expense'` 的收支类型，收入、不计类型不参与。SQL 侧统一用
-`type IN (SELECT code FROM tx_types WHERE category='expense')`；前端过滤统一用
-`expenseCodes.has(e.type)`（来自 `SettingsContext`）。**新写统计必须沿用此口径。**
+`category='expense'` 的收支类型，收入、不计类型不参与。云化后由 `database.ts` 的 `expenseCodes()`
+从 `tx_types` 表读出 `category='expense'` 的 code 集合，JS 聚合时用 `codes.has(r.type)` 过滤
+（不能只判断 `type === 'expense'`，自定义收支类型的 code 形如 `t_<id>`）。
+**新写统计必须沿用此口径，且聚合逻辑放在 `database.ts`。**
 
 **无例外**：同屏的「每日小计」（`ExpenseList` 的 `dayTotal`）、「大类合计」（`ExpenseCategoryGroup` 的 `l1Total`）、支付方式统计都只算支出，所以「一天里各大类合计之和 = 当天小计」（不计 / 收入记录照常显示在列表里，但不参与任何合计）。金额筛选的「按天 / 按大类」也用同一口径判断阈值，看到的合计与筛选结果不会互相矛盾。
 
 ---
 
-## 6. 数据库表结构（唯一维护处：`frontend/data/database.ts`）
+## 6. 数据库表结构（唯一维护处：`supabase/setup.sql`）
+
+> 云端 PostgreSQL 的表结构、字段注释、GRANT 授权与 RLS 策略**全部在 `supabase/setup.sql`**（重复执行安全）。
+> 桌面版和网页版共用这套表；每个业务表都有 `user_id` 列 + 四条 RLS 策略（own_select/insert/update/delete），
+> 保证用户只能读写自己的行。`holidays` / `holiday_years` 是全局共享表，不分用户。
+> 自增主键（BIGSERIAL）依赖序列，除了表授权还要 `GRANT USAGE, SELECT ON ALL SEQUENCES`（见脚本）。
 
 | 表 | 关键字段 | 说明 |
 |----|---------|------|
-| `expenses` | `id, amount, category_l1, category_l2, date, note, payment_method, type, is_non_daily, created_at` | 消费记录 |
+| `expenses` | `id, user_id, amount, category_l1, category_l2, date, note, payment_method, type, is_non_daily, created_at` | 消费记录 |
 | `categories` | `id, name(UNIQUE), icon, sort_order, is_default` | 大类；`is_default`=是否参与「添加某天」自动记账 |
 | `subcategories` | `id, category_id(FK→categories, CASCADE), name, is_default, sort_order, default_note, default_payment_method, default_amount, default_type, default_is_non_daily` | 小类 + 公共属性模板（备注 / 支付方式 / 收支类型 / 日常）。⚠️ **金额不在这里**：`default_amount` 是历史遗留列（只作迁移 v2 的种子源，运行期无人读取），金额唯一来源是 `subcategory_rules` |
 | `subcategory_rules` | `id, subcategory_id(FK), sort_order, enabled, conditions(JSON), amount` | 小类条件规则：`sort_order` 即匹配优先级，`conditions='[]'` = 总是，`enabled=0` 跳过；**金额唯一来源** |
@@ -190,11 +215,11 @@ CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh
 | `holidays` | `date(PRIMARY KEY), year, name, is_off_day` | 节假日特殊日期（**只存放假 + 调休补班**，`is_off_day=0` = 补班）；查不到按周一~周五 |
 | `holiday_years` | `year(PRIMARY KEY), ready, source, fetched_at, last_checked_at` | 每年一行：数据是否就绪 / 来源（`builtin` / `holiday-cn`）/ 最近一次联网检查时间（24 小时节流用） |
 
-- 建表用 `CREATE TABLE IF NOT EXISTS` + 兼容性 `ALTER TABLE`，**幂等**，旧库自动补列。
-- 迁移用 SQLite `PRAGMA user_version` 做一次性回填：**v1** = 把早餐 / 午餐 / 晚餐回填为默认小类；**v2** = 按旧 `default_amount` 给默认小类生成一条「总是」规则（金额来源迁到 `subcategory_rules`）。执行后置位，不再重复跑。
-- 分类 / 支付方式 / 收支类型表在 `COUNT(*) === 0` 时播种（**删光重启会重新播种**，不是「只播一次」）。
+- 表结构由 `supabase/setup.sql` 用 `CREATE TABLE IF NOT EXISTS` 建立，**幂等**；字段说明用 PostgreSQL `COMMENT ON COLUMN` 写进数据库，Supabase 表编辑器悬停可见。
+- **播种**：新用户第一次登录、`COUNT(*) === 0` 时按 `categories.ts` 播种默认分类 / 支付方式 / 收支类型（批量 insert，拿回 ID 后建小类）。删光后重启会重新播种。
+- **老库数据搬迁**：`supabase/migrate_local_data.py`（一次性脚本，读桌面版 SQLite → 写云端），按依赖顺序：大类 → 小类（ID 映射）→ 规则 → 支付方式 / 收支类型 / 预算 → 账目 → 日期锁。本地库保持只读不改动。
 - 连接时把 5 类数据读进内存缓存并保持同步：`subRules`（规则）、`holidayDays` / `holidayYears`、`lockedMonths` / `lockedDays`。规则写操作后必须 `reloadSubRules()`。
-- **Rust 后端不建表**（`backend/src/lib.rs` 注释声明），schema 只此一处，避免前后端不一致。
+- **Rust 后端不建表、不连库**（`backend/src/lib.rs`），schema 只在 `supabase/setup.sql` 一处。
 
 ---
 
@@ -241,11 +266,11 @@ CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh
 
 ### 8.1 给消费记录加一个新字段
 
-1. `database.ts`：建表 SQL 加列 + 加一条兼容性 `ALTER TABLE`（老库自动补）。
+1. `supabase/setup.sql`：`expenses` 建表语句加列 + 补 `COMMENT ON COLUMN` 注释；已建好的库需单独执行 `ALTER TABLE ... ADD COLUMN`（脚本本身用 `IF NOT EXISTS` 建表，不会改现有列）。
 2. `types.ts`：`Expense` / `ExpenseInput` 加同名 snake_case 字段。
-3. `database.ts`：`addExpense` / `updateExpense` / `listExpenses`（SELECT 映射）同步。
+3. `database.ts`：`addExpense` / `updateExpense` / 查询映射同步（SQL 换成 Supabase 查询，注意新列要不要加进 `.select()`）。
 4. 界面：`ExpenseList.tsx` 行内编辑 + `EditExpenseDialog.tsx` 弹窗 + 需要时 CSV 导出列。
-5. 文档：同步 `frontend/data/AGENTS.md` 的「数据库表结构 / 文件清单」，必要时改本文件。
+5. 文档：同步 `frontend/data/AGENTS.md` 的文件清单、本文档 §6，必要时改 README。
 
 ### 8.2 新增一个页面
 
@@ -262,7 +287,7 @@ CategoryContext / SettingsContext（缓存树形数据，操作后自动 refresh
 
 ### 8.4 双形态注意
 
-新功能只要走 `database.ts` 导出函数，桌面/网页自动都支持；**不要**在组件里直接 `import Database from '@tauri-apps/plugin-sql'`。
+新功能只要走 `database.ts` 导出函数，桌面/网页自动都支持（两端代码路径完全相同）。**不要**在组件里直接 `import { createClient } from '@supabase/supabase-js'` 或写 SQL——统一走 `database.ts` → `supabaseDb.ts`。新增业务表记得在 `supabase/setup.sql` 里加 `user_id` 列、开启 RLS、配四条 own_* 策略、GRANT 授权（BIGSERIAL 表还要授序列）。
 
 ### 8.5 发版
 

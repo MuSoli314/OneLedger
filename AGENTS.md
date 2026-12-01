@@ -12,12 +12,12 @@
 
 | 问题 | 答案 |
 |---|---|
-| 是什么 | Windows / macOS 桌面记账应用「一笔」，个人日常消费记录与支出管理 |
-| 技术形态 | Tauri 2 外壳 + React 19 + TypeScript + SQLite；同一套前端另跑网页版（sql.js + IndexedDB） |
-| 当前版本 | v2.4.0（唯一权威：`backend/tauri.conf.json` 的 `version`） |
+| 是什么 | Windows / macOS 桌面记账应用「一笔」+ 网页版，个人日常消费记录与支出管理 |
+| 技术形态 | Tauri 2 外壳 + React 19 + TypeScript；同一套前端另跑网页版，两者共用 Supabase 云端数据库 |
+| 当前版本 | v2.5.0（唯一权威：`backend/tauri.conf.json` 的 `version`） |
 | 桌面版跑起来 | `npm run tauri:dev` |
 | 浏览器里跑起来 | `npm run dev` |
-| 数据存哪 | 桌面版：本地 SQLite 文件 `one_ledger.db`；网页版：浏览器 IndexedDB。**两者不互通** |
+| 数据存哪 | **Supabase 云端 PostgreSQL**（免费版），桌面版与网页版**共用同一份账本**，按账号隔离；需邮箱登录 |
 | 最硬的规则 | 技术选型必须用户拍板，禁止擅自加库 / 换框架 |
 
 ---
@@ -30,7 +30,7 @@
 | 目标 | 可运行在 Windows 与 Mac 上的桌面记账应用，界面中文，产品名英文仅供打包 |
 | 目标用户 | 个人用户，日常消费记录与支出管理 |
 | 货币单位 | 人民币（CNY / 元），金额支持两位小数 |
-| 使用场景 | 单机离线。桌面版数据在本机 DB 文件；网页版部署在 Vercel，数据在各用户浏览器里 |
+| 使用场景 | 多端同步。桌面版与网页版（部署在 Vercel）用同一账号登录，数据在 Supabase 云端共享；账目读写需联网，节假日判断可离线 |
 
 ---
 
@@ -54,7 +54,7 @@
 
 ### 2.4 核心业务规则（跨目录，动手前必须知道）
 
-1. **统计口径**：所有「支出」统计（蓝色概览卡 / 分类排行 / 趋势图 / 每日小计 / 支付方式统计 / 预算）**只算收支类型为 `expense` 的记录**，收入与「不计」不参与。由 `expenseCodes`（SettingsContext）或 SQL `type IN (SELECT code FROM tx_types WHERE category='expense')` 保证。细节见 [frontend/data/AGENTS.md](frontend/data/AGENTS.md)。
+1. **统计口径**：所有「支出」统计（蓝色概览卡 / 分类排行 / 趋势图 / 每日小计 / 支付方式统计 / 预算）**只算「支出类」收支类型的记录**，收入与「不计」不参与。云化后由 `database.ts` 的 `expenseCodes()` 从 `tx_types` 表读出 `category='expense'` 的 code 集合，JS 聚合时用 `codes.has(r.type)` 过滤（**不能只判断 `type === 'expense'`**，自定义收支类型 code 形如 `t_<id>`；旧版的 SQL `type IN (...)` 已移除）。细节见 [frontend/data/AGENTS.md](frontend/data/AGENTS.md)。
 2. **小类的金额唯一来源是「条件规则」**：每条规则 = 启用勾选 + 条件 + 金额，从上往下匹配、命中第一条即用。同类条件多值 = 或，不同类条件叠加 = 且。**不要**再给小类加写死的固定金额字段。
 3. **日期三态 + 双层锁**（本项目特有，最容易改错）：
    - 三态：未记录（无记录 + 未锁）／已记账（有记录）／已确认（已锁；有记录 = 只读，无记录 = 「当天无消费」）。
@@ -73,17 +73,19 @@
 
 | 层面 | 选型 | 说明 |
 |---|---|---|
-| 桌面外壳 | **Tauri 2** | 复用系统浏览器内核，体积小（约 5-15 MB）、内存占用低；Rust 侧只做启动与插件注册，无业务逻辑 |
+| 桌面外壳 | **Tauri 2** | 复用系统浏览器内核，体积小（约 5-15 MB）、内存占用低；Rust 侧只做启动与插件注册，无业务逻辑、不碰数据库 |
 | 界面框架 | **React 19 + TypeScript** | 前端页面与交互；严格 TS（`tsc -b` 必须过） |
 | UI 样式 | **Tailwind CSS v4** | 原子化 CSS；通过 `@tailwindcss/vite` 集成，**无 tailwind.config.js**，主题色在 `frontend/index.css` 的 `@theme` 块 |
-| 数据存储 | **SQLite 本地库** | 单机离线；schema **仅由前端 `frontend/data/database.ts` 统一维护**（`CREATE TABLE IF NOT EXISTS` + 兼容性 `ALTER TABLE`），Rust 侧不定义任何表 |
-| 分类共享 | **React Context** | 分类 / 设置 / 首页筛选三个 Context，见 [frontend/contexts/AGENTS.md](frontend/contexts/AGENTS.md) |
+| 数据存储 | **Supabase**（PostgreSQL） | 云端库，桌面版与网页版共用；`@supabase/supabase-js` 客户端。表结构 / 授权 / RLS 由 `supabase/setup.sql` 维护；业务读写在 `frontend/data/database.ts`，底层封装 `supabaseDb.ts` |
+| 登录认证 | **Supabase Auth**（邮箱 + 密码） | `frontend/contexts/AuthContext.tsx`；`main.tsx` 的 `Gate` 做登录守卫，未登录只显示 `LoginPage` |
+| 分类共享 | **React Context** | 登录 / 分类 / 设置 / 首页筛选四个 Context，见 [frontend/contexts/AGENTS.md](frontend/contexts/AGENTS.md) |
 | 路由 | **React Router v7**（`react-router-dom`） | 4 个页面，见 [frontend/AGENTS.md](frontend/AGENTS.md) |
 | 图表 | **Recharts** | 趋势折线图 |
 | 拖拽排序 | **@dnd-kit** | 配置集中在 `frontend/components/sortableConfig.ts` |
 | 农历 / 黄历 | **lunar-javascript** | 农历、节气、节日、宜忌 |
-| 网页版数据库 | **sql.js + IndexedDB** | 浏览器内跑 SQLite，`frontend/data/webDb.ts` |
 | 代码检查 | **oxlint** | 配置文件 `.oxlintrc.json`；**没有自动化测试框架** |
+
+> ⚠️ **数据层铁律（云化后）**：PostgREST 不支持 `GROUP BY` / `strftime` / `lastInsertId`，所有聚合统计一律拉回前端按原口径用 JS 算；插入后用 `.select()` 拿自增 ID。业务表读必须带 `user_id`（`supabaseDb.list` 自动注入），`holidays` / `holiday_years` 是全局共享表用 `global: true` 跳过。`database.ts` 的**对外函数签名绝对不能变**（页面组件依赖）。
 
 ---
 
@@ -105,7 +107,7 @@
 | 路径 | AI 指导文件 | 一句话职责 | 什么时候读 |
 |---|---|---|---|
 | `frontend/` | [frontend/AGENTS.md](frontend/AGENTS.md) | 前端总览：入口、路由、命令、双形态、主题 | 任何前端改动先读 |
-| `frontend/data/` | [frontend/data/AGENTS.md](frontend/data/AGENTS.md) | 数据层：SQLite schema、双数据层、分类种子、纯函数工具 | 动数据库 / 表结构 / 日期 / 金额 / 规则 / 节假日 |
+| `frontend/data/` | [frontend/data/AGENTS.md](frontend/data/AGENTS.md) | 数据层：Supabase 读写封装、分类种子、纯函数工具 | 动数据库 / 表结构 / 日期 / 金额 / 规则 / 节假日 |
 | `frontend/components/` | [frontend/components/AGENTS.md](frontend/components/AGENTS.md) | 组件层：25 个组件 + 2 个辅助模块的文件清单 + 通用 UI 约定（行内编辑 / HoverTip / 拖拽 / 折叠） | 动 UI 交互、列表、日历、弹窗 |
 | `frontend/contexts/` | [frontend/contexts/AGENTS.md](frontend/contexts/AGENTS.md) | Context 层：分类 / 设置 / 首页筛选的全局状态 | 要跨页面共享状态、或改筛选状态 |
 | `frontend/pages/` | [frontend/pages/AGENTS.md](frontend/pages/AGENTS.md) | 页面层：4 个页面的职责与页面级交互链路 | 改首页筛选联动、统计页、分类页、设置页 |
@@ -129,13 +131,20 @@ OneLedger/
 ├── AGENTS.md                      # ← 本文件：AI 总纲 + 目录导航
 ├── frontend/                      # React 前端（桌面版 + 网页版共用同一套代码）
 │   ├── AGENTS.md                  # 前端总览
-│   ├── main.tsx                   # 入口：StrictMode + BrowserRouter + 三层 Provider
+│   ├── main.tsx                   # 入口：AuthProvider + 登录守卫 Gate + 三层数据 Provider
 │   ├── App.tsx                    # 路由表（4 个页面共用 Layout）
 │   ├── index.css                  # Tailwind 入口 + @theme 主题色 + react-day-picker 定制
 │   ├── data/                      # 数据层（AGENTS.md 在此）
+│   │   ├── supabase.ts            # Supabase 客户端（URL + 公开 key；禁放 service_role key）
+│   │   ├── supabaseDb.ts          # Supabase 底层封装（user_id 注入、错误检查、批量插入）
 │   ├── contexts/                  # 全局状态 Context（AGENTS.md 在此）
-│   ├── components/                # 可复用 UI 组件（AGENTS.md 在此）
+│   ├── components/                # 可复用 UI 组件（AGENTS.md 在此），含 LoginPage.tsx
 │   └── pages/                     # 4 个页面（AGENTS.md 在此）
+├── supabase/                      # 云端数据库脚本（非 AI 指导文件，运维用）
+│   ├── setup.sql                  # 建表 + 每字段 COMMENT + 授权 + RLS（新项目首次执行，重复安全）
+│   ├── disable_email_confirm.sql  # 临时免邮箱验证（含恢复语句）
+│   ├── fix_sequences.sql          # 修复自增序列授权（历史遗留）
+│   └── migrate_local_data.py      # 一次性：本地 SQLite 数据搬到云端
 ├── backend/                       # Tauri（Rust）外壳（AGENTS.md 在此）
 │   ├── src/                       # lib.rs（插件注册）/ main.rs（入口）
 │   ├── capabilities/              # 权限配置 default.json（SQL 权限在此）
@@ -164,9 +173,10 @@ OneLedger/
 > 详细行为说明见对应目录的 `AGENTS.md`；逐版本改动见 `CHANGELOG.md`。
 
 **P0 记账核心**
+- 邮箱注册 / 登录，登录守卫，未登录只显示登录页；右上角账号 + 退出
 - 记录增删改查（金额 / 分类 / 日期 / 备注 / 支付方式 / 收支类型 / 日常标记）
 - 二级分类选择（11 大类 + 56 小类），记录完整编辑弹窗（含日期，录错日期不用删了重记）
-- 按月份筛选查看、数据持久化（桌面 SQLite / 网页 IndexedDB）
+- 按月份筛选查看、数据持久化（Supabase 云端，桌面版与网页版共用同一份账本）
 - 支付方式可配置（增删改排序），按日支付方式统计
 
 **P1 统计**
@@ -188,7 +198,7 @@ OneLedger/
 - 小类条件规则（总是 / 工作日 / 休息日 / 每周几 / 每月几号 / 每年某日）
 - 节假日数据（内置导入 + 联网更新，离线可用、失败静默）
 - 日期锁（日锁 / 月锁）与「当天无消费」确认
-- 双形态：桌面版（Tauri）+ 网页版（Vercel + sql.js）
+- 双形态：桌面版（Tauri）+ 网页版（Vercel），数据经 Supabase 云端同步，多端一致
 
 ---
 
@@ -275,6 +285,7 @@ npm run tauri:build    # 构建桌面安装包
 | 表结构 / 命名规范 / 数据流 | `ARCHITECTURE.md` + `frontend/data/AGENTS.md` |
 | 窗口 / 权限 / 打包配置 | `backend/AGENTS.md` |
 | 网页版部署 | `WEB_DEPLOY.md` |
+| 云端表结构 / 授权 / RLS / 数据搬迁 | `supabase/setup.sql` 及 `supabase/` 下脚本 |
 
 ---
 
