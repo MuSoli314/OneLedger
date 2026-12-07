@@ -34,3 +34,4 @@ backend/gen/
 
 # 可视化讨论草图
 .superpowers/
+.workbuddy/

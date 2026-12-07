@@ -4,9 +4,9 @@
 
 ## 这个目录是干什么的
 
-`frontend/components/` 是**可复用的 UI 组件层**，27 个文件、约 5100 行。页面（`pages/`）只做编排，交互实现基本都落在这一层。
+`frontend/components/` 是**可复用的 UI 组件层**，28 个文件、约 5180 行。页面（`pages/`）只做编排，交互实现基本都落在这一层。
 
-- **没有数据访问封装**：组件按需直接 `import` `../data/database` 的导出函数（`addExpense` / `getDailyTotals` / `getStatsByRange` / `resolveSubDefaults` …）和 `contexts/` 的 hook（`useCategories` / `useSettings`）。这是本项目既有模式，不算越层；但**组件里绝不写 SQL、不 import `@tauri-apps/plugin-sql`**（桌面版 / 网页版的差异由 `data/database.ts` 内部隔离）。
+- **没有数据访问封装**：组件按需直接 `import` `../data/database` 的导出函数（`addExpense` / `getDailyTotals` / `getStatsByRange` / `resolveSubDefaults` …）和 `contexts/` 的 hook（`useCategories` / `useSettings`）。这是本项目既有模式，不算越层；但**组件里绝不写 SQL、不 import `@tauri-apps/plugin-sql`**（桌面版 / 网页版的差异由 `data/database.ts` 内部隔离）。唯一例外是 `SyncButton` 直接 import `data/sync` 的 `syncNow()`——同步是显式的手动入口，不走业务数据层。
 - **桌面版 / 网页版共用同一套组件**：组件内不做环境判断，两形态差异只在数据层。
 - **数据向下、事件向上**：筛选、时间范围、写入动作由页面（`HomePage` 等）负责，列表只接收已筛好的 `expenses`；保存成功后靠 `onRefresh()` / 父页面自增 `dataVersion` 触发重新查库，组件不自己订阅数据库。
 - **两种行**：已入库记录 `Expense`（`id > 0`）与本地临时行 `LocalRow`（`tempId < 0`，见 `expenseListTypes.ts`）。临时行保存成功才写库，小类为空 = 丢弃。
@@ -18,7 +18,8 @@
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `Layout.tsx` | 应用外壳：顶栏导航（统计 / 记账 / 分类 / 设置，统计排第一）+ `<Outlet>` | 唯一由 `App.tsx` 挂载；启动时静默调 `ensureHolidayData()`，结束后广播 `HolidayStatusLine` 导出的 `HOLIDAY_DATA_UPDATED_EVENT`；联网失败静默、不阻塞任何功能 |
+| `Layout.tsx` | 应用外壳：顶栏导航（统计 / 记账 / 分类 / 设置，统计排第一）+ `<Outlet>` | 唯一由 `App.tsx` 挂载；启动时静默调 `ensureHolidayData()`，结束后广播 `HolidayStatusLine` 导出的 `HOLIDAY_DATA_UPDATED_EVENT`；联网失败静默、不阻塞任何功能；顶栏账号与退出左侧挂 `SyncButton` |
+| `SyncButton.tsx` | 顶栏「同步」按钮：手动触发 `syncNow()`，显示上次同步时间 + 结果气泡 | 唯一联网推拉入口，无后台自动同步；点击时禁重复点；结果气泡不自动消失、点关闭或再次同步才清；`last_sync_at` 读 `localDb.getMeta()` |
 
 ### 记账列表与记录
 

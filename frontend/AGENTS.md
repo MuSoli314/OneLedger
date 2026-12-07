@@ -39,7 +39,7 @@
 
 ## 双形态：桌面版 / 网页版
 
-判定函数 `isTauri()`（`data/webDb.ts`）= `'__TAURI_INTERNALS__' in window`。`data/database.ts` 的 `connectDb()` 据此选连接：
+判定函数 `isTauri()`（`data/webDb.ts`）= `'__TAURI_INTERNALS__' in window`。`data/localDb.ts` 的 `connectDb()` 据此选连接（`database.ts` 只管业务 SQL，连接 / 建表 / 同步触发器都在 `localDb.ts`）：
 
 | 形态 | 数据层 | 存储位置 |
 |---|---|---|
@@ -47,7 +47,8 @@
 | 网页（浏览器） | `data/webDb.ts`：sql.js 在浏览器内跑 SQLite | IndexedDB（库 `one_ledger` / store `kv` / key `sqlite_db`） |
 
 - 两者实现同一个 `DbConnection` 接口（`execute` / `select`），所以 `database.ts` 不感知差异。
-- **数据不互通**：桌面版数据在本机 DB 文件，网页版在各自浏览器；换设备 / 清缓存会丢，需提醒用户导出 CSV 备份。
+- **日常读写全走本地**：桌面版在本机 DB 文件、网页版在浏览器 IndexedDB，日常记账不联网。
+- **手动同步上云**：顶栏 `SyncButton` → `data/sync.ts` 的 `syncNow()`，点一下才与 Supabase 推拉；无后台自动同步。首次（本地旧库无 sync_id）按内容对账抄回 sync_id，之后 push 本地变更 → pull 云端变更，`updated_at` 较晚者胜，删除走墓碑。需先执行 `supabase/sync_setup.sql` 且两端结构版本一致，否则拒绝同步并提示。详见 [data/AGENTS.md](data/AGENTS.md)。
 - 网页版 sql.js 的 wasm 用 `sql.js/dist/sql-wasm.wasm?url` 导入，**不要改成 CDN**（离线可用 + 构建可复现）。
 - 网页版部署见 `WEB_DEPLOY.md`（Vercel 自动识别 Vite，Output Directory `dist`）。
 

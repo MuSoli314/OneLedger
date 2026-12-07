@@ -9,6 +9,22 @@
 
 ---
 
+## [未发布] — 离线优先改造（本地 SQLite 工作库 + 手动同步）
+
+> 目前停留在工作区、尚未打 tag 发版；版本号仍为 2.5.0。本段先记录改动内容，正式发版时补齐版本号与日期。
+
+### 变更
+- **日常读写从云端改回本地**：桌面（Tauri SQL 插件）/ 网页（sql.js + IndexedDB）共用一套本地 SQLite，日常记账、统计、节假日判定不联网；Supabase 只在点顶栏「同步」按钮时推拉，不再每次读写都走网络。
+- **数据层拆分**：`database.ts` 只保留业务 SQL 与内存缓存（`webDb.ts` / `supabaseDb.ts` 保留备用）；新增 `localDb.ts`（连接、建表、迁移、同步触发器）、`sync.ts`（推拉引擎）、`syncSchema.ts`（同步结构唯一权威）、`components/SyncButton.tsx`（手动同步入口）。
+- **同步主键与冲突策略**：本地 / 云端各自的自增 id 互不对应，统一靠 `sync_id` 对账，外键按「父 id → sync_id → 对端 id」转换；`updated_at` 较晚者胜；删除靠 `deleted_at` 墓碑，不物理丢历史。
+
+### 新增
+- **同步结构脚本** `supabase/sync_setup.sql`：给云端业务表补 `sync_id` / `updated_at` / `deleted_at`、`sync_meta` 版本表与索引；可重复执行、不丢数据。执行后点「同步」首次会把云端账本拉回本地。
+- **本地同步表与触发器**：`sync_meta`（结构版本 / 上次同步时间）、`sync_deletions`（删除墓碑日志）；INSERT / UPDATE / DELETE 触发器自动维护同步字段与墓碑，业务 SQL 不改一行。
+- **结构版本校验**：本地 `LOCAL_SCHEMA_VERSION` 与云端 `sync_meta` 比对，不一致时拒绝同步并提示执行对应 SQL，避免两端结构错位。
+
+---
+
 ## [2.5.0] - 2026-12-01 — 云端数据库（Supabase）+ 账号登录
 
 > 本次改造把数据从「本机 / 浏览器本地」搬到 **Supabase 云数据库**，实现桌面版与网页版共享同一份账本。对外函数签名、页面组件均未改动；桌面版、网页版走同一套 Supabase 代码路径。

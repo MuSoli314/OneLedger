@@ -3,6 +3,7 @@ import { Outlet, NavLink } from 'react-router-dom'
 import { ensureHolidayData } from '../data/database'
 import { HOLIDAY_DATA_UPDATED_EVENT } from './HolidayStatusLine'
 import { useAuth } from '../contexts/AuthContext'
+import SyncButton from './SyncButton'
 
 export default function Layout() {
   const { user, signOut } = useAuth()
@@ -80,8 +81,9 @@ export default function Layout() {
             </NavLink>
           </nav>
 
-          {/* 当前账号 + 退出 */}
+          {/* 同步 + 当前账号 + 退出 */}
           <div className="flex items-center gap-2">
+            <SyncButton />
             <span className="hidden sm:block text-xs text-slate-400 max-w-[160px] truncate" title={user?.email}>
               {user?.email}
             </span>

@@ -6,7 +6,7 @@
 
 `frontend/data/` 是**数据层**，只有两类东西：
 
-1. **唯一的数据访问入口**：`database.ts` 封装全部 SQL，并负责在**桌面版（Tauri SQL 插件）**与**网页版（sql.js + IndexedDB）**之间运行时自动切换；`webDb.ts` 提供网页版连接与浏览器持久化。页面 / 组件 / Context **直接调用 `database.ts` 的导出函数**，不各自写 SQL。
+1. **唯一的数据访问入口**：`database.ts` 封装全部业务 SQL，页面 / 组件 / Context **直接调用它的导出函数**，不各自写 SQL。连接建立 / 建表 / 触发器归 `localDb.ts`（桌面 Tauri SQL 插件 / 网页 sql.js + IndexedDB 双形态自动切换），`webDb.ts` 提供网页版连接与浏览器持久化，`sync.ts` 做手动云端推拉，`syncSchema.ts` 是"哪些表参与同步 + 字段映射"的唯一权威。
 2. **纯函数工具与静态种子**：类型、日期、金额表达式、金额筛选、拖拽重排、小类条件规则匹配、节假日抓取节流、农历、分类种子。这些文件**不依赖 React**（本目录全目录无 `react` import），也基本不依赖数据库，可单独验证、被任何层复用。
 
 边界（必须守）：
@@ -20,8 +20,10 @@
 依赖方向（单向，不要反向）：
 
 ```
-pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬→ Tauri SQL 插件（桌面）
-                                                                      └→ sql.js + IndexedDB（网页）
+pages/ · components/ · contexts/  →  data/database.ts  →  localDb.ts  →  webDb.ts ─┬→ Tauri SQL 插件（桌面）
+                                                                                    └→ sql.js + IndexedDB（网页）
+                                          components/SyncButton.tsx  →  data/sync.ts  ─┬→ localDb.ts（本地读写）
+                                                                                        └→ Supabase（点「同步」时才联网）
 ```
 
 ## 文件清单
@@ -34,7 +36,10 @@ pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬�
 | `calcUtils.ts` | 金额表达式计算 | `evaluateExpression(input)`：支持 `+ - * / ()` 与小数、全角/中文符号（`× ÷ ＋ － （）`），**递归下降、不用 eval**；除零 / 语法错返回 `null`；结果四舍五入 2 位。所有行内金额输入都应过它。 |
 | `amountFilter.ts` | 记账列表金额筛选（纯函数） | `applyAmountFilter(list, mode, threshold, isExpenseType)`、`parseAmountThreshold`（只认 > 0）、`sanitizeAmountInput`（只留数字 + 两位小数，不接受算式）。`day` / `category` 是**分组门槛**（只累计计入支出的金额，命中的分组整体保留）；`single` 直接比单条金额。不依赖 DB / React，可直接单测。 |
 | `reorderUtils.ts` | 拖拽排序的纯函数 | `applyOrder(prev, orderedIds)`：按 id 重排返回新数组；数量对不上（并发增删）原样返回，顺序没变返回原引用（让 React 跳过重渲染）。供 CategoryContext / SettingsContext 做乐观更新。 |
-| `database.ts`（1235 行，本目录最大） | **唯一数据访问层 + schema 唯一维护处** | 单例连接（`db` / `dbInit`，失败重试 2 次、每次间隔 300ms）；建表 / 迁移 / 播种 / 内存缓存；导出 60+ 函数：记录 CRUD、`listExpenses`、`getDailyTotals*`、`getStatsByRange`、`getTrendData`、`getMonths`、预算、锁、`expensesToCSV`、分类 / 小类 / 规则、支付方式 / 收支类型、工作日判定。**加表加列只改这里**，SQL 必须桌面 / 网页都能跑。 |
+| `database.ts`（本目录最大） | **唯一业务数据访问层** | 导出 60+ 函数：记录 CRUD、`listExpenses`、`getDailyTotals*`、`getStatsByRange`、`getTrendData`、`getMonths`、预算、锁、`expensesToCSV`、分类 / 小类 / 规则、支付方式 / 收支类型、工作日判定；内存缓存（规则 / 节假日 / 日期锁）。**建表 / 迁移已移到 `localDb.ts`**；业务 SQL 必须桌面 / 网页都能跑，连接通过内部 `getDb()`（先 `ensureReady()` 再取 `localDb.getDb()`）。 |
+| `localDb.ts` | 本地 SQLite 连接 + schema / 触发器 | `getDb()` 单例（失败重试 2 次、间隔 300ms）、`resetDb()`（退出登录）、`getMeta()` / `setMeta()`；建表 / 迁移 / 播种 / 7 张表的 `sync_id` 唯一索引；**同步触发器**：INSERT 自动填 `sync_id` + `updated_at`、UPDATE 刷新 `updated_at`、DELETE 前写墓碑到 `sync_deletions`。连接选 `isTauri() ? Database.load('sqlite:one_ledger.db') : createWebDbConnection()`。 |
+| `syncSchema.ts` | 同步结构定义（唯一权威） | `LOCAL_SCHEMA_VERSION`（本地表结构版本，改结构 +1）、`SCHEMA_CHANGELOG`、`SYNC_TABLES`（9 张参与同步的业务表，节假日表除外）、`TABLE_KEY`（`sync_id` 或天然键 `date` / `month`）、`TABLE_COLUMNS`（传输字段白名单）、`FOREIGN_KEYS`（sync_id → 本地 id 映射）、`newSyncId()`、`nowIso()`。**新增可同步表只改这里 + `sync.ts` 字段映射**。 |
+| `sync.ts` | 手动同步引擎（联网推拉） | `syncNow()`：结构版本校验 → 首次对账（旧库无 sync_id 时按内容配对抄回）→ push（本地变更上传）→ pull（云端变更下载）；`SyncResult`（`ok` / `message` / `pushed` / `pulled` / `schemaMismatch`）。冲突策略 `updated_at` 较晚者胜；删除靠 `deleted_at` 墓碑；本地与云端自增 id 各自独立，外键经"父 id → sync_id → 对端 id"三步转换。只在点「同步」时调用，无后台自动同步。 |
 | `subcategoryRules.ts` | 小类条件规则的模型 + 纯匹配 | `parseConditions` / `serializeConditions`（脏数据退化成 `[]` = 总是）、`conditionsMatch`、`matchRulesAmount`（跳过 `enabled=false`、命中第一条）、`splitLocalDate`（按年/月/日分量算本地星期，不解析日期字符串）、`fallbackIsWorkday`、`describeConditions`。**不依赖 DB / React / date-fns**；改规则语义先改这里。 |
 | `holidaySync.ts` | 节假日数据源 + 节流（纯逻辑，不碰 DB） | `collectBuiltinHolidayDays`（lunar-javascript 内置 2001–当年）、`fetchHolidayYear`（holiday-cn 静态 JSON，超时 8s，**永不抛异常**）、`shouldCheckYear`（24 小时节流）、`holidayFetchTargets`（当年未就绪一直试 / 次年 10 月起才试 / 单次最多 4 年）。常量：`BUILTIN_FIRST_YEAR=2001`、`CHECK_INTERVAL_MS`、`NEXT_YEAR_CHECK_FROM_MONTH=10`、`MAX_YEARS_PER_RUN=4`。 |
 | `webDb.ts` | 网页版数据层 | `isTauri()`、`createWebDbConnection()`、`DbConnection`（与 Tauri 插件同形的 `execute` / `select`）。sql.js 在浏览器里跑 SQLite，`export()` 成字节存 IndexedDB；写入后 400ms 防抖保存，`beforeunload` / `visibilitychange` 立刻 flush；`$1..$n` 自动转命名绑定（乱序占位也正确）。**接口改形会同时影响两种形态**。 |
@@ -44,7 +49,7 @@ pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬�
 
 ## 数据库表结构
 
-11 张表，全部在 `database.ts` 的 `connectDb()` 里用 `CREATE TABLE IF NOT EXISTS` 建。schema **只此一处**，Rust 后端不建表。
+11 张业务 / 节假日表 + 2 张同步表（`sync_meta` / `sync_deletions`），全部在 `localDb.ts` 的 `ensureSchema()` 里用 `CREATE TABLE IF NOT EXISTS` 建。schema **只此一处**，Rust 后端不建表。7 张有自增 id 的业务表额外带 `sync_id` / `updated_at`（由触发器自动维护），两张日期锁表只带 `updated_at`（天然主键无需 sync_id）。
 
 | 表 | 关键字段 | 用途 / 注意 |
 |---|---|---|
@@ -59,8 +64,10 @@ pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬�
 | `day_attributes` | `date(PRIMARY KEY), is_locked` | 日期属性表（一天一行，当前只有锁）；解锁只置 0 保留行，方便将来挂别的属性。 |
 | `holidays` | `date(PRIMARY KEY), year, name, is_off_day` | 只存**特殊日期**（放假 + 调休补班），`is_off_day=0` = 补班；查不到就按周一~周五推。 |
 | `holiday_years` | `year(PRIMARY KEY), ready, source, fetched_at, last_checked_at` | 每年一行：数据是否就绪、来源（builtin / holiday-cn）、最近联网检查时间（24 小时节流用）。 |
+| `sync_meta` | `key(PRIMARY KEY), value` | 同步元数据：`schema_version`（本地表结构版本，与云端 `supabase/sync_setup.sql` 写入的版本比对）、`last_sync_at`（上次同步时间）。 |
+| `sync_deletions` | `id, table_name, sync_id, deleted_at, pushed` | 本地删除墓碑日志。本地物理删除时由 BEFORE DELETE 触发器写入，`pushed=0` 等同步上传；云端则以 `deleted_at` 字段软删除。**不参与业务查询**。 |
 
-### 建表与迁移（都在 `database.ts` 的 `connectDb()` 里，按顺序执行）
+### 建表与迁移（都在 `localDb.ts` 的 `ensureSchema()` 里，按顺序执行）
 
 - **幂等建表**：`CREATE TABLE IF NOT EXISTS` + 逐条 `ALTER TABLE ... ADD COLUMN` 包在 `try/catch` 里（列已存在就忽略）。
 - **新装播种**：`categories` / `payment_methods` / `tx_types` 都是 `COUNT(*) === 0` 才播种，`holiday_years` 为空才导内置节假日。⚠️ 因此用户把某张表**删光后重启会被重新播种**，这不是「只播一次」。
@@ -69,7 +76,9 @@ pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬�
 - 两条迁移都靠 `PRAGMA user_version` 一次性执行（置 1 / 置 2 后不再跑），用户之后的删除 / 取消默认**不会被改回**。
 - **外键声明了但不生效**：SQLite 默认不开 `foreign_keys`，所以删大类 / 小类时**手动**先删 `subcategory_rules` 再删本体（`deleteCategory` / `deleteSubCategory`）。
 - **5 个内存缓存**，连库时载入、写操作后同步：`subRules`（规则整表，按小类分组）、`holidayDays` / `holidayYears`、`lockedMonths` / `lockedDays`（只读 `is_locked=1`）。规则写操作后必须 `reloadSubRules()`；锁操作直接改 Set；节假日同步成功后再 `loadHolidayCache()`。
-- **双形态连接**：`isTauri() ? Database.load('sqlite:one_ledger.db') : createWebDbConnection()`。SQL 只用两边都支持的语法（`$1..$n`、`strftime`、`date('now','localtime')`、`INSERT OR REPLACE`、`CASE WHEN`、`PRAGMA user_version`）。
+- **双形态连接**：`localDb.connectDb()` 里 `isTauri() ? Database.load('sqlite:one_ledger.db') : createWebDbConnection()`。SQL 只用两边都支持的语法（`$1..$n`、`strftime`、`date('now','localtime')`、`INSERT OR REPLACE`、`CASE WHEN`、`PRAGMA user_version`）。
+- **同步触发器**（`installTriggers()`，对 `SYNC_TABLES` 每张表装 3 个）：INSERT 后补 `sync_id` / `updated_at`（只在空值时补，首次拉取带入的值不被覆盖）；UPDATE 后刷新 `updated_at`（调用方显式给了新时间则跳过，避免递归）；DELETE 前把 `{表名, sync_id 或天然键, 时间}` 写进 `sync_deletions`。**业务 SQL 因此一行都不用改**。
+- **结构版本**：`ensureSchema()` 末尾写入 `sync_meta.schema_version = LOCAL_SCHEMA_VERSION`（当前 1）；改本地表结构必须 `LOCAL_SCHEMA_VERSION` +1，并在 `SCHEMA_CHANGELOG` 留记录，否则同步会被版本校验拒绝。云端对应脚本 `supabase/sync_setup.sql`。
 
 ## 必须遵守的约定
 
@@ -99,6 +108,7 @@ pages/ · components/ · contexts/  →  data/database.ts  →  webDb.ts ─┬�
 - [ ] **动节假日**：是否只写 `holidays` / `holiday_years`；24 小时节流、次年 10 月、单次 4 年常量是否被破坏；联网失败是否仍静默。
 - [ ] **动分类种子**：只影响新装库；老库是否需要迁移；`NON_DAILY_DEFAULT_NAMES` 的名字是否仍带 emoji 且与 `categories.ts` 完全一致。
 - [ ] **动 webDb**：`DbConnection` 形状是否保持；防抖保存 / 关页 flush 是否仍生效；网页版是否仍能建表迁移。
+- [ ] **动同步**：加表 / 加字段是否同步 `syncSchema.ts`（`SYNC_TABLES` / `TABLE_KEY` / `TABLE_COLUMNS`）与 `sync.ts` 字段映射；本地结构变动是否 `LOCAL_SCHEMA_VERSION` +1 且云端 `sync_setup.sql` 配套；触发器是否覆盖新表；删除是否仍走墓碑。
 - [ ] **动规则**：语义改动先改 `subcategoryRules.ts`（纯函数），再改 `database.ts` 的缓存；规则条数徽章 / 条件标签用 `describeConditions`，别在组件里另写一套文案。
 - [ ] **跑检查**：`npm run typecheck`、`npm run lint` 必须过。项目**没有测试框架**，纯函数改动请手动验证边界（空串、0、负数、除零、脏 `conditions`）。
 - [ ] **同步文档**：新增 / 改名 / 删除本目录文件，或改了下表里的约定 → 同步更新本文件「文件清单」「必须遵守的约定」。
