@@ -211,6 +211,27 @@ async function fetchCloudTable(table: SyncTable, since?: string): Promise<Record
   return (data ?? []) as unknown as Record<string, unknown>[]
 }
 
+/**
+ * 配置表的自然唯一键：从云端 pull 插入本地时，用它在「默认数据已存在」的情况下对齐。
+ * 否则分库后新库自带默认分类、云端又有历史同名分类，插入会撞本地 UNIQUE 约束、整个同步中断。
+ */
+const UNIQUE_TARGET: Partial<Record<SyncTable, string>> = {
+  categories: 'name',
+  payment_methods: 'name',
+  tx_types: 'code',
+  budgets: 'month',
+}
+
+/** 生成「插入或按自然键对齐」的 SQL：有唯一键的表用 ON CONFLICT DO UPDATE，避免同名冲突打断同步 */
+function upsertInsertSql(table: SyncTable, allCols: string[], placeholders: string): string {
+  const base = `INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${placeholders})`
+  const conflict = UNIQUE_TARGET[table]
+  if (!conflict) return base
+  const cols = TABLE_COLUMNS[table]
+  const setCols = [...cols.filter((c) => c !== conflict), 'sync_id', 'updated_at']
+  return `${base} ON CONFLICT(${conflict}) DO UPDATE SET ${setCols.map((c) => `${c} = excluded.${c}`).join(', ')}`
+}
+
 // ===== 首次对账：本地旧库（无 sync_id）与云端记录按内容配对 =====
 
 /** 账目内容签名：用于判断本地与云端是不是同一笔 */
@@ -396,7 +417,7 @@ async function reconcileWithCloud(conn: DbConnection): Promise<{ pushed: number;
         ...(table === 'expenses' ? [normalizeTime(row.created_at)] : []),
       ]
       await conn.execute(
-        `INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${allCols.map((_, i) => `$${i + 1}`).join(', ')})`,
+        upsertInsertSql(table, allCols, allCols.map((_, i) => `$${i + 1}`).join(', ')),
         [...values, ...extra]
       )
       pulled++
@@ -530,7 +551,7 @@ async function pullCloudChanges(conn: DbConnection, maps: Record<'categories' | 
         const placeholders = allCols.map((_, i) => `$${i + 1}`).join(', ')
         const createdAt = table === 'expenses' ? normalizeTime(row.created_at) : null
         await conn.execute(
-          `INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${placeholders})`,
+          upsertInsertSql(table, allCols, placeholders),
           [...values, row.sync_id, cloudTime, ...(table === 'expenses' ? [createdAt] : [])]
         )
       }

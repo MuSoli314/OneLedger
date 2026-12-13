@@ -4,7 +4,7 @@
 
 ## 这个目录是干什么的
 
-- **路由终点**：一页一个文件，命名 `XxxPage.tsx`，由 `frontend/App.tsx` 注册路由、`components/Layout.tsx` 顶栏导航（顺序：统计 `/stats` · 记账 `/` · 分类 `/categories` · 设置 `/settings`）。
+- **路由终点**：一页一个文件，命名 `XxxPage.tsx`，由 `frontend/App.tsx` 注册路由、`components/Layout.tsx` 顶栏导航（顺序：统计 `/stats` · 记账 `/` · 账单空间 `/spaces` · 分类 `/categories` · 设置 `/settings`）。
 - **只做页面编排**：把 Context（分类 / 设置 / 首页筛选）+ `components/` 业务组件 + `data/` 的导出函数组装成完整页面。**不写 SQL、不直接调 Tauri API、不 import `@tauri-apps/*`**。
 - **状态归属分三层**（改之前先判断该放哪，别乱提层）：
 
@@ -18,12 +18,15 @@
 
 ## 文件清单
 
+> ⚠️ 新增 `BillSpacesPage.tsx`（账单空间页，路由 `/spaces`）：空间列表 / 创建、待处理邀请（同意 / 拒绝）、空间详情（成员管理 + 账目统计 + 操作日志）。数据走 `data/billSpaces.ts`（Supabase 云端），不碰本地 SQLite。
+
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `HomePage.tsx` | 记账页（`/`）：顶部日历区 + 两栏仪表盘（左 3/5 概览卡 + 记录列表，右 2/5 分类排行） | 全项目最复杂页面（约 1210 行 / 59KB），交互链路见下一章 |
+| `HomePage.tsx` | 记账页（`/`）：顶部日历区 + 两栏仪表盘（左 3/5 概览卡 + 记录列表，右 2/5 分类排行 + 个人操作日志） | 全项目最复杂页面（约 1210 行 / 59KB），交互链路见下一章；右栏分类排行下方的 `ChangeLogPanel` 显示**本人**云端日志（`listMyChangeLog` 服务端分页，翻页只取当前页；`dataVersion` 变化时回第 1 页刷新），离线记账不记录，加载失败静默降级不影响主流程 |
 | `StatsPage.tsx` | 统计页（`/stats`，导航首位）：近 12 月趋势 + 本月概览/环比 + 近 12 月分类 TOP5 | 固定当前自然月，**不随记账页范围切换**；只与记账页共享 `trendCategory` |
 | `CategoryPage.tsx` | 分类管理（`/categories`）：左「我的分类」可编辑 + 右「系统默认」只读出厂列（可一键恢复） | 拖拽 + 行内编辑 + 条件规则入口 + 节假日状态行 |
 | `SettingsPage.tsx` | 设置（`/settings`）：支付方式 + 收支类型两栏管理 | 两者改名语义不同（见「其他页面」），拖拽排序 |
+| `BillSpacesPage.tsx` | 账单空间（`/spaces`）：空间列表 / 创建 / 日期范围、待处理邀请（同意 / 拒绝）、空间详情（成员管理 + 复用记账页 UI 的账目视图） | 数据走 `data/billSpaces.ts`（Supabase 云端），**不碰本地 SQLite**；账目需先点顶部「同步」上云才对成员可见；详情用 `SpaceDataView`（内部复用 ExpenseList/StatsPanel/ChangeLogPanel），账目只读 |
 
 ## HomePage 交互链路（重点章节）
 

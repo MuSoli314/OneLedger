@@ -18,10 +18,22 @@
 - **数据层拆分**：`database.ts` 只保留业务 SQL 与内存缓存（`webDb.ts` / `supabaseDb.ts` 保留备用）；新增 `localDb.ts`（连接、建表、迁移、同步触发器）、`sync.ts`（推拉引擎）、`syncSchema.ts`（同步结构唯一权威）、`components/SyncButton.tsx`（手动同步入口）。
 - **同步主键与冲突策略**：本地 / 云端各自的自增 id 互不对应，统一靠 `sync_id` 对账，外键按「父 id → sync_id → 对端 id」转换；`updated_at` 较晚者胜；删除靠 `deleted_at` 墓碑，不物理丢历史。
 
+### 修复
+- **找回分库前的历史账本 + 登录后自动同步上云**（接上一条「切换账号串数据」）：分库后旧账仍留在老位置（网页 IndexedDB 键 `sqlite_db` / 桌面文件 `one_ledger.db`），新键为空导致看起来「账没了」。现从老位置安全迁移：网页版建新键时若为空就尝试读老键；桌面版新文件建好表后若账为空就尝试读老文件。`confirmLegacyOwnership()` 先拿旧库 `sync_id` 反查云端，RLS 命中才自动认领；认不出来（例如旧账从未同步过）就弹窗显示当前登录邮箱由用户确认，**绝不把 A 的账悄悄搬给 B**。迁移只做一次，之后新键有数据就不再触发。同时 `AuthContext` 在登录 / 换账号时静默触发一次 `syncNow()`：新库没有 `last_sync_at`，会按 1970 起点**全量 push 本地所有账到云端、全量 pull 云端账回本地**，不阻塞界面、失败只写日志。无需重跑 SQL。
+
 ### 新增
 - **同步结构脚本** `supabase/sync_setup.sql`：给云端业务表补 `sync_id` / `updated_at` / `deleted_at`、`sync_meta` 版本表与索引；可重复执行、不丢数据。执行后点「同步」首次会把云端账本拉回本地。
 - **本地同步表与触发器**：`sync_meta`（结构版本 / 上次同步时间）、`sync_deletions`（删除墓碑日志）；INSERT / UPDATE / DELETE 触发器自动维护同步字段与墓碑，业务 SQL 不改一行。
 - **结构版本校验**：本地 `LOCAL_SCHEMA_VERSION` 与云端 `sync_meta` 比对，不一致时拒绝同步并提示执行对应 SQL，避免两端结构错位。
+- **团队 / 家庭记账（共享账单空间）**：建空间（名称 + 日期范围，创建者 = admin）→ 邮箱邀请（管理员 / 普通用户 + 可见性）→ 接受 / 拒绝 → 同意后其范围内账自动纳入。admin 可移除任意成员、管理员只移除普通成员、创建者不可被移除；可见性加入后可随时改、即时生效。空间内账目 + 只算支出的统计 + 操作日志摘要（像 `git log`，无备注原文）。新增路由 `/spaces` 与页面 `BillSpacesPage.tsx`、组件 `MemberManager.tsx` / `SpaceDataView.tsx`、数据层 `billSpaces.ts` / `spaceStats.ts`；`database.ts` 的增删改账内部追加云端日志（对外函数签名不变，失败静默不影响记账）。
+- **团队云端结构脚本** `supabase/team_setup.sql`：`bill_spaces` / `bill_members` / `change_log` 三表 + 最小放行 RLS（同空间成员 + 可见性 + 日期范围四条全满足才放行他人账；写权限只有 `own_*`，任何人都改不了他人的账）。⚠️ **需在 Supabase 后台执行一次**；先后执行 `setup.sql` 与 `sync_setup.sql`。
+- **跨账号统计口径**：自定义收支类型 code `t_<id>` 各账号独立编号，统计时按每条账 owner 自己的 `tx_types` 判定"算不算支出"，避免甲 / 乙的 `t_3` 撞车算错。
+- **操作日志上界面 + 空间页 UI 复用**：记账页右栏分类排行下方新增「个人操作日志」（只读本账号云端日志，离线记账不记录、加载失败静默降级）；账单空间详情改为复用记账页的三块 UI——`ExpenseList`（新增 `readOnly` 模式，隐藏全部写入口，只展示）、`StatsPanel`（新增 `statsOverride` 外部数据 + `readOnly` 隐藏筛选）、`ChangeLogPanel`（日志面板，两页共用），布局与记账页一致（左概览 + 列表、右排行 + 日志）。新增 `listMyChangeLog()` 与 `ChangeLogPanel.tsx`；两个组件的记账页行为完全不变。
+- **空间日志显示操作人**：`ChangeLogPanel` 新增可选 `actorNames`（userId → 显示名），空间页用成员邮箱 @ 前部分映射；已移除成员的旧日志显示「已移除成员」。个人日志页不传此 prop，显示不变。不改表结构、无需重跑 SQL。
+- **操作日志分页**：`ChangeLogPanel` 的 `max` 改为 `pageSize`（默认 10），超过一页显示上一页 / 下一页与「第 X / Y 页 · 共 N 条」；日志刷新回第 1 页、页码越界自动夹回。记账页个人日志与空间日志同时生效。
+- **操作日志改为服务端分页**：`listMyChangeLog` / `listChangeLog` 接 `(page, pageSize)`，用 Supabase `.range()` + `.select(count:'exact')` 只取当前页并返回 RLS 可见的总数——**取消原 200 条硬上限，任意条数都能翻页**；`ChangeLogPanel` 改为受控组件（`logs` + `total` + `page` + `onPageChange`，翻页由父组件重新请求云端，带加载中提示）；HomePage 日志独立于主数据加载、`dataVersion` 变化时回第 1 页，SpaceDataView 切换空间回第 1 页。新增 `ChangeLogPage` 类型与 `CHANGE_LOG_PAGE_SIZE` 常量。RLS 与表结构不变，无需重跑 SQL。
+- **日志分页控件升级为页码导航**：`ChangeLogPanel` 底部由「上一页 / 下一页」改为 `« ‹ [3 页码] › »` 页码导航——`«` 首页 / `»` 末页，`‹` 往前 5 页 / `›` 往后 5 页（越界夹回），中间固定 3 个页码（当前页居中，开头 / 结尾页补齐、当前页落到边上但不越界；点相邻页码即上 / 下一页），当前页高亮；所有符号带 `title` 悬浮提示；右侧加跳页输入框（输入页码回车或点「跳」，越界夹回有效范围，点当前页 / 加载中不请求）。两个页面的日志同时生效，props 不变、无需改调用方。
+- **修复：切换账号串数据**（离线优先改造的回归）——根因是所有账号共用一个本地库（网页 IndexedDB 固定键 / 桌面固定文件名），切账号只重置内存连接没清库，记账页读本地库无身份过滤，导致 B 能看到 A 的账；身份缓存 `getUserId()` 也从未清过。**按账号分库根治**：网页版键 `sqlite_db_<uid>`、桌面版 `one_ledger_<uid>.db`；`localDb.getDb()` 每次直接问 Supabase 拿当前 uid（不走缓存），发现 `connectedOwner` 变化即自动 `resetDb()` 切库（上层忘重置也不串号）；新增 `webDb.resetWebDb()`，自动保存监听改为全局只装一次、始终存当前账号（切账号不累积旧监听、不丢新数据）。**三重缓存清理**：`resetCache()` 一并调 `clearUserIdCache()` 清云端身份；`AuthContext.applySession` 记住上个 uid，变化即 `resetCache()`（覆盖切账号 / 退出 / 多标签页登出）。新账号空库会触发 `doInit` 的首次同步自动拉回自己的云端数据。无需重跑 SQL。
 
 ---
 

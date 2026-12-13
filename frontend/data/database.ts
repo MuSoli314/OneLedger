@@ -12,6 +12,8 @@ import {
 } from './holidaySync'
 import { getDb as getLocalDb, resetDb } from './localDb'
 import { supabase } from './supabase'
+import { clearUserIdCache } from './supabaseDb'
+import { appendChangeLog } from './billSpaces'
 
 // 分类筛选的组合键分隔符（小类名在不同大类下可能重名，故用「大类+小类」作唯一键）
 // HomePage / StatsPanel / database 共用此函数，保证键格式一致
@@ -317,7 +319,10 @@ export async function ensureReady(): Promise<void> {
   return initPromise
 }
 
-/** 退出登录时重置所有内存缓存（换账号时重新加载） */
+/**
+ * 退出登录 / 切换账号时重置所有缓存：本地库连接、内存缓存、云端身份缓存。
+ * 换账号后必须全部清干净，否则会读到上一个账号的数据。
+ */
 export function resetCache(): void {
   initPromise = null
   lockedMonths = new Set()
@@ -325,6 +330,7 @@ export function resetCache(): void {
   subRules = new Map()
   holidayDays = new Map()
   holidayYears = new Map()
+  clearUserIdCache()
   resetDb()
 }
 
@@ -418,6 +424,17 @@ async function getDb(): Promise<DbConnection> {
   return getLocalDb()
 }
 
+// ===== 操作日志（团队空间查阅，像 git log） =====
+// 只记摘要：动作 + 分类 + 金额 + 日期，绝不记备注原文（防止日志绕过可见性泄露隐私）。
+// 日志写入云端失败 / 离线时静默跳过，绝不阻塞本地记账（appendChangeLog 内部已兜底）。
+interface LogBrief { sync_id: string; category_l1: string; category_l2: string; amount: number; date: string }
+function writeChangeLog(action: 'insert' | 'update' | 'delete', brief: LogBrief): void {
+  if (!brief.sync_id) return // 老库还没补 sync_id：不记，等同步对账后自然有
+  const summary = `${brief.category_l1} / ${brief.category_l2} · ¥${Number(brief.amount).toFixed(2)} · ${brief.date}`
+  void appendChangeLog(action, brief.sync_id, summary)
+}
+const LOG_BRIEF_COLS = 'sync_id, category_l1, category_l2, amount, date'
+
 // 添加一条消费记录（锁定日期不允许新增）
 export async function addExpense(input: ExpenseInput): Promise<number> {
   const database = await getDb()
@@ -426,13 +443,17 @@ export async function addExpense(input: ExpenseInput): Promise<number> {
     'INSERT INTO expenses (amount, category_l1, category_l2, date, note, payment_method, type, is_non_daily) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
     [input.amount, input.category_l1, input.category_l2, input.date, input.note, input.payment_method || '', input.type || 'expense', input.is_non_daily ? 1 : 0]
   )
-  return result.lastInsertId as number
+  const id = result.lastInsertId as number
+  // 触发器在 INSERT 后填 sync_id，这里读回摘要记日志
+  const rows = await database.select<LogBrief[]>(`SELECT ${LOG_BRIEF_COLS} FROM expenses WHERE id=$1`, [id])
+  if (rows[0]) writeChangeLog('insert', rows[0])
+  return id
 }
 
 // 更新一条消费记录（原日期或新日期任一被锁都不允许）
 export async function updateExpense(id: number, input: ExpenseInput): Promise<void> {
   const database = await getDb()
-  const rows = await database.select<{ date: string }[]>('SELECT date FROM expenses WHERE id=$1', [id])
+  const rows = await database.select<LogBrief[]>(`SELECT ${LOG_BRIEF_COLS} FROM expenses WHERE id=$1`, [id])
   const oldDate = rows[0]?.date
   if (oldDate) assertDateEditable(oldDate)
   assertDateEditable(input.date)
@@ -440,29 +461,35 @@ export async function updateExpense(id: number, input: ExpenseInput): Promise<vo
     'UPDATE expenses SET amount=$1, category_l1=$2, category_l2=$3, date=$4, note=$5, payment_method=$6, type=$7, is_non_daily=$8 WHERE id=$9',
     [input.amount, input.category_l1, input.category_l2, input.date, input.note, input.payment_method || '', input.type || 'expense', input.is_non_daily ? 1 : 0, id]
   )
+  if (rows[0]) writeChangeLog('update', { ...rows[0], category_l1: input.category_l1, category_l2: input.category_l2, amount: input.amount, date: input.date })
 }
 
 // 删除一条消费记录（锁定日期不允许删除）
 export async function deleteExpense(id: number): Promise<void> {
   const database = await getDb()
-  const rows = await database.select<{ date: string }[]>('SELECT date FROM expenses WHERE id=$1', [id])
+  const rows = await database.select<LogBrief[]>(`SELECT ${LOG_BRIEF_COLS} FROM expenses WHERE id=$1`, [id])
   const date = rows[0]?.date
   if (date) assertDateEditable(date)
   await database.execute('DELETE FROM expenses WHERE id=$1', [id])
+  if (rows[0]) writeChangeLog('delete', rows[0])
 }
 
 // 删除某一天的所有消费记录（锁定日期不允许删除）
 export async function deleteExpensesByDate(date: string): Promise<void> {
   const database = await getDb()
   assertDateEditable(date)
+  const rows = await database.select<LogBrief[]>(`SELECT ${LOG_BRIEF_COLS} FROM expenses WHERE date=$1`, [date])
   await database.execute('DELETE FROM expenses WHERE date=$1', [date])
+  for (const brief of rows) writeChangeLog('delete', brief)
 }
 
 // 删除某一天某个大类的所有消费记录（锁定日期不允许删除）
 export async function deleteExpensesByCategory(date: string, category_l1: string): Promise<void> {
   const database = await getDb()
   assertDateEditable(date)
+  const rows = await database.select<LogBrief[]>(`SELECT ${LOG_BRIEF_COLS} FROM expenses WHERE date=$1 AND category_l1=$2`, [date, category_l1])
   await database.execute('DELETE FROM expenses WHERE date=$1 AND category_l1=$2', [date, category_l1])
+  for (const brief of rows) writeChangeLog('delete', brief)
 }
 
 // 统计某天还剩多少条记录（删除后判断这天是否已被删空 → 自动标记「当天无消费」）

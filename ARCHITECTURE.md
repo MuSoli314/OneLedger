@@ -221,6 +221,21 @@ AuthContext（登录态）+ CategoryContext / SettingsContext（缓存树形数�
 - 连接时把 5 类数据读进内存缓存并保持同步：`subRules`（规则）、`holidayDays` / `holidayYears`、`lockedMonths` / `lockedDays`。规则写操作后必须 `reloadSubRules()`。
 - **Rust 后端不建表、不连库**（`backend/src/lib.rs`），schema 只在 `supabase/setup.sql` 一处。
 
+### 6.1 团队 / 家庭记账的云端表（`supabase/team_setup.sql`，独立于上面的个人账）
+
+> 执行顺序：`setup.sql` → `sync_setup.sql` → `team_setup.sql`。前两者是前置（expenses 需有 `sync_id` / `deleted_at`）。
+
+| 表 | 关键字段 | 说明 |
+|----|---------|------|
+| `bill_spaces` | `id, name, date_start, date_end, created_by, created_at` | 账单空间：名字 + 日期范围（闭区间）；创建者 = admin |
+| `bill_members` | `id, bill_id(FK), user_id, email, role(admin/manager/member), can_view_others, status(invited/accepted/rejected), invited_at, accepted_at` | 邀请即建行；同意改 status=accepted 后才纳入其账；`UNIQUE(bill_id, email)` |
+| `change_log` | `id, user_id, action(insert/update/delete), target_sync_id, summary, created_at` | 操作日志，只追加（只给 INSERT 权限）；本人全见、团队按可见性见摘要，**无备注原文** |
+
+- **账目不复制**：空间内数据 = 云端 `expenses` 按 `accepted` 成员 + 日期范围现场查询；账永远属于记账人，无"作者字段"。
+- **最小放行 RLS**：在 `expenses` / `tx_types` / `change_log` 上追加共享读策略，靠 `SECURITY DEFINER` 辅助函数判断"请求者可见=是 + owner 已接受 + 同空间 + 日期在范围内"四条全满足；写策略仍是 `own_*`，任何人都改不了他人的账。
+- **跨账号统计**：自定义收支 code `t_<id>` 各账号独立编号，统计时按每条账 owner 自己的 `tx_types` 判定"算不算支出"（`expenseCodesByOwner`）。
+- **本地优先衔接**：个人账写本地 SQLite，须点顶部「同步」推上云后，团队成员才看得到；日志写入失败 / 离线静默跳过（`appendChangeLog`）。
+
 ---
 
 ## 7. 关键实现模式（改代码前先读）

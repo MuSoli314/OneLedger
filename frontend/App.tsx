@@ -4,6 +4,7 @@ import HomePage from './pages/HomePage'
 import StatsPage from './pages/StatsPage'
 import CategoryPage from './pages/CategoryPage'
 import SettingsPage from './pages/SettingsPage'
+import BillSpacesPage from './pages/BillSpacesPage'
 
 export default function App() {
   return (
@@ -13,6 +14,7 @@ export default function App() {
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/categories" element={<CategoryPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/spaces" element={<BillSpacesPage />} />
       </Route>
     </Routes>
   )

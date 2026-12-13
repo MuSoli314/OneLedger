@@ -10,32 +10,62 @@
 // 本地删除是物理删除，墓碑只在日志表；云端用 deleted_at 字段保留墓碑。
 
 import Database from '@tauri-apps/plugin-sql'
-import { isTauri, createWebDbConnection, type DbConnection } from './webDb'
+import { supabase } from './supabase'
+import { isTauri, createWebDbConnection, resetWebDb, confirmLegacyOwnership, type DbConnection } from './webDb'
 import { LOCAL_SCHEMA_VERSION, SYNC_TABLES, TABLE_KEY } from './syncSchema'
 
 let db: DbConnection | null = null
 let dbInit: Promise<DbConnection> | null = null
+/** 当前连接所属账号 id；账号变化时自动切库，防止串数据 */
+let connectedOwner: string | null = null
 
-/** 获取本地数据库连接（单例） */
-export async function getDb(): Promise<DbConnection> {
-  if (db) return db
-  if (!dbInit) dbInit = connectDb()
-  return dbInit
+/** 取当前登录账号 id（直接问 Supabase，不走缓存，确保切换后立刻是新账号） */
+async function currentOwnerId(): Promise<string> {
+  const { data, error } = await supabase.auth.getUser()
+  if (error || !data.user) throw new Error('未登录，请先登录')
+  return data.user.id
 }
 
-/** 重置连接（退出登录时调用） */
+/**
+ * 获取本地数据库连接（按账号隔离）。
+ * 每次都核对当前账号，账号变了就重置连接——即使上层忘记调 reset，也不会读到旧账号的库。
+ */
+export async function getDb(): Promise<DbConnection> {
+  const owner = await currentOwnerId()
+  if (db && connectedOwner !== owner) {
+    resetDb()
+  }
+  if (!db) {
+    if (!dbInit) {
+      connectedOwner = owner
+      dbInit = connectDb(owner)
+    }
+    return dbInit
+  }
+  return db
+}
+
+/** 重置连接（退出登录 / 切换账号时调用） */
 export function resetDb(): void {
   db = null
   dbInit = null
+  connectedOwner = null
+  resetWebDb()
 }
 
-async function connectDb(retries = 2): Promise<DbConnection> {
+async function connectDb(owner: string, retries = 2): Promise<DbConnection> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const conn: DbConnection = isTauri()
-        ? await Database.load('sqlite:one_ledger.db')
-        : await createWebDbConnection()
-      await ensureSchema(conn)
+      // 桌面版一个账号一个 db 文件；网页版一个账号一个 IndexedDB 键
+      let conn: DbConnection
+      if (isTauri()) {
+        conn = await Database.load(`sqlite:one_ledger_${owner}.db`)
+        await ensureSchema(conn)
+        await migrateDesktopLegacy(conn)
+      } else {
+        conn = await createWebDbConnection(owner)
+        await ensureSchema(conn)
+      }
       db = conn
       return conn
     } catch (err) {
@@ -48,6 +78,59 @@ async function connectDb(retries = 2): Promise<DbConnection> {
     }
   }
   throw new Error('本地数据库连接失败')
+}
+
+/**
+ * 桌面版：把分库之前的 one_ledger.db 安全找回。
+ * 只读新库为空时才尝试；旧库的 sync_id 必须能在云端对上当前账号才搬，否则绝不碰。
+ */
+async function migrateDesktopLegacy(conn: DbConnection): Promise<void> {
+  try {
+    // 用「带金额的账」判断，0 元占位账不算——否则老账一直找不回来
+    const existing = await conn.select<{ cnt: number }[]>('SELECT COUNT(*) AS cnt FROM expenses WHERE amount > 0')
+    const newRealCount = existing[0]?.cnt ?? 0
+
+    const legacy = await Database.load('sqlite:one_ledger.db')
+    // 老文件不存在时会被插件建成空文件：先确认里面真的有账，避免对全新用户误弹确认窗
+    let legacyCount = 0
+    try {
+      const cnt = await legacy.select<{ cnt: number }[]>('SELECT COUNT(*) AS cnt FROM expenses WHERE amount > 0')
+      legacyCount = cnt[0]?.cnt ?? 0
+    } catch {
+      return // 老库连表都没有，不是历史账本
+    }
+    if (legacyCount === 0 || legacyCount <= newRealCount) return
+
+    const idRows = await legacy.select<{ sync_id: string }[]>(
+      "SELECT sync_id FROM expenses WHERE sync_id IS NOT NULL AND sync_id != '' LIMIT 50"
+    )
+    const ids = idRows.map((r) => r.sync_id).filter(Boolean)
+    if (!(await confirmLegacyOwnership(ids))) return
+
+    const tables = [...SYNC_TABLES, 'holidays', 'holiday_years', 'sync_deletions']
+    for (const table of tables) {
+      let rows: Record<string, unknown>[]
+      try {
+        rows = await legacy.select<Record<string, unknown>[]>(`SELECT * FROM ${table}`)
+      } catch {
+        continue // 旧库里没这张表就跳过
+      }
+      for (const row of rows) {
+        const keys = Object.keys(row)
+        if (keys.length === 0) continue
+        const cols = keys.map((k) => `"${k}"`).join(', ')
+        const placeholders = keys.map((_, i) => `$${i + 1}`).join(', ')
+        const values = keys.map((k) => {
+          const v = row[k]
+          return v === null || typeof v === 'number' || typeof v === 'string' ? v : String(v)
+        })
+        await conn.execute(`INSERT OR IGNORE INTO ${table} (${cols}) VALUES (${placeholders})`, values)
+      }
+    }
+    console.info('[OneLedger] 已从旧本地文件找回当前账号的历史账本')
+  } catch (err) {
+    console.warn('[OneLedger] 旧库迁移跳过：', err)
+  }
 }
 
 // ============================================================

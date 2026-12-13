@@ -166,3 +166,46 @@ export interface CategoryWithChildren {
   is_default: boolean
   children: SubCategoryChild[]
 }
+
+// ===== 团队 / 家庭记账（共享账单空间） =====
+
+/** 空间角色：admin=创建者；manager=管理员；member=普通用户 */
+export type BillRole = 'admin' | 'manager' | 'member'
+/** 邀请状态：invited=待接受；accepted=已加入；rejected=已拒绝 */
+export type BillMemberStatus = 'invited' | 'accepted' | 'rejected'
+
+export interface BillSpace {
+  id: string
+  name: string
+  date_start: string
+  date_end: string
+  created_by: string
+  created_at: string
+}
+
+export interface BillMember {
+  id: string
+  bill_id: string
+  user_id: string | null
+  email: string
+  role: BillRole
+  can_view_others: boolean
+  status: BillMemberStatus
+  invited_at: string
+  accepted_at: string | null
+}
+
+/** 空间内的一条账：账目本身仍属记账人，这里带出归属用于展示 */
+export interface SpaceExpense extends Expense {
+  owner_id: string
+}
+
+/** 操作日志摘要（不含备注原文） */
+export interface ChangeLogEntry {
+  id: number
+  user_id: string
+  action: 'insert' | 'update' | 'delete'
+  target_sync_id: string
+  summary: string
+  created_at: string
+}

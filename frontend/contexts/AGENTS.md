@@ -15,8 +15,11 @@
 | `CategoryContext.tsx` | `useCategories()` | 分类树（大类 + 小类）+ 小类条件规则，全局唯一副本，含全部增删改 / 拖拽重排 |
 | `SettingsContext.tsx` | `useSettings()` | 支付方式、收支类型配置，另提供「哪些是支出类型」的派生数据 |
 | `HomeFilterContext.tsx` | `useHomeFilter()` | 首页筛选状态（时间范围 / 支付方式 / 日常性 / 分类 / 金额筛选 / 趋势大类 / 快捷行开关） |
+| `AuthContext.tsx` | `useAuth()` | 登录状态（`user` / `loading`）+ `signIn` / `signUp` / `signOut`。**切账号防线**：`onAuthStateChange` 记住上一个 uid（`applySession`），id 变化即调 `data/database.ts` 的 `resetCache()` 清本地库连接 + 内存缓存 + 云端身份缓存，防止串账号数据；`signOut` 也会调。在 `main.tsx` 的 `Gate` 里做登录守卫。 |
 
 命名约定：文件名 `XxxContext.tsx`，导出 `XxxProvider` + `useXxx()`；hook 必须在 `XxxProvider` 内使用，否则抛错。
+
+> `AuthContext` 虽在本目录，但管的是登录态而非业务配置；它是 `Gate` 的数据源，登录后才挂载下面三个业务 Provider。改切账号逻辑时必须保证三重缓存都清（`resetCache` → `clearUserIdCache` + `resetDb`）。
 
 ---
 

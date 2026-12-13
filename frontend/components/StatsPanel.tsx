@@ -14,10 +14,14 @@ interface Props {
   onClearFilters: () => void
   paymentFilter: string // 支付方式筛选（'' 表示未筛选，用于展示清除筛选按钮）
   amountFilterActive?: boolean // 金额筛选是否生效（仅用于展示「清除筛选」按钮，统计排行本身不受金额筛选影响）
+  /** 外部统计数据（空间账走云端聚合）；不传则自己查本地库，记账页行为不变 */
+  statsOverride?: MonthlyStats | null
+  /** 只读模式（空间账）：隐藏筛选复选框与清除筛选按钮，只展示排行 */
+  readOnly?: boolean
 }
 
 // 右栏统计面板：分类排行（原「当月支出图」已移到记账模块顶部的日历区，见 MonthOverview）
-export default function StatsPanel({ startDate, endDate, dataVersion, selectedCats, isCatSelected, onToggleCategory, onToggleSubCategory, onClearFilters, paymentFilter, amountFilterActive = false }: Props) {
+export default function StatsPanel({ startDate, endDate, dataVersion, selectedCats, isCatSelected, onToggleCategory, onToggleSubCategory, onClearFilters, paymentFilter, amountFilterActive = false, statsOverride, readOnly = false }: Props) {
   const { categories } = useCategories()
   const [stats, setStats] = useState<MonthlyStats | null>(null)
   // 分类排行展开状态：默认全部折叠，点击大类可展开查看小类金额
@@ -32,18 +36,21 @@ export default function StatsPanel({ startDate, endDate, dataVersion, selectedCa
   }
 
   // 分类排行数据（始终统计完整范围内数据，作为勾选筛选的入口，不随筛选变化）
+  // 空间账传 statsOverride（云端聚合结果），跳过本地查询；记账页仍查本地库
   useEffect(() => {
+    if (statsOverride !== undefined) return
     getStatsByRange(startDate, endDate).then(setStats).catch(console.error)
-  }, [startDate, endDate, dataVersion])
+  }, [startDate, endDate, dataVersion, statsOverride])
 
-  const byCategory = stats?.byCategory || []
-  const total = stats?.total ?? 0
+  const effectiveStats = statsOverride !== undefined ? statsOverride : stats
+  const byCategory = effectiveStats?.byCategory || []
+  const total = effectiveStats?.total ?? 0
 
   return (
     <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-5">
       <div className="flex items-center justify-between mb-4">
         <span className="inline-flex items-center gap-1 text-sm font-medium text-violet-700 bg-violet-100/90 rounded-full px-2.5 py-1">🏆 分类排行</span>
-        {(selectedCats.size > 0 || paymentFilter || amountFilterActive) && (
+        {!readOnly && (selectedCats.size > 0 || paymentFilter || amountFilterActive) && (
           <button
             type="button"
             onClick={onClearFilters}
@@ -79,9 +86,10 @@ export default function StatsPanel({ startDate, endDate, dataVersion, selectedCa
                   <div className="flex items-center min-w-0 flex-1">
                     <button
                       type="button"
-                      onClick={() => onToggleCategory(item.category_l1, l2s)}
-                      className="shrink-0 rounded hover:bg-primary/5 p-0.5 flex items-center justify-center"
-                      title={catChecked ? '取消筛选该大类' : '筛选该大类下所有小类'}
+                      onClick={() => !readOnly && onToggleCategory(item.category_l1, l2s)}
+                      className={`shrink-0 rounded p-0.5 flex items-center justify-center ${readOnly ? 'cursor-default' : 'hover:bg-primary/5'}`}
+                      title={readOnly ? undefined : catChecked ? '取消筛选该大类' : '筛选该大类下所有小类'}
+                      disabled={readOnly}
                     >
                       {/* 复选框：勾选该大类 = 选中它的所有小类 */}
                       <span
@@ -151,13 +159,16 @@ export default function StatsPanel({ startDate, endDate, dataVersion, selectedCa
                           <button
                             type="button"
                             key={child.category_l2}
-                            onClick={() => onToggleSubCategory(item.category_l1, child.category_l2)}
+                            onClick={() => !readOnly && onToggleSubCategory(item.category_l1, child.category_l2)}
                             className={`w-full grid grid-cols-6 gap-2 items-center rounded-lg px-3 py-1.5 border text-left transition-colors ${
-                              checked
-                                ? 'bg-indigo-50 border-primary/40'
-                                : 'bg-slate-50 border-slate-100 hover:bg-slate-100/70'
+                              readOnly
+                                ? 'bg-slate-50 border-slate-100 cursor-default'
+                                : checked
+                                  ? 'bg-indigo-50 border-primary/40'
+                                  : 'bg-slate-50 border-slate-100 hover:bg-slate-100/70'
                             }`}
-                            title={checked ? '取消筛选该小类' : '筛选该小类'}
+                            title={readOnly ? undefined : checked ? '取消筛选该小类' : '筛选该小类'}
+                            disabled={readOnly}
                           >
                             {/* 复选框 */}
                             <span className={`inline-flex items-center justify-center w-[18px] h-[18px] rounded border-2 text-white transition-colors justify-self-center ${

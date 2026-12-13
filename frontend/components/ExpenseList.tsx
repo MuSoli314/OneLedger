@@ -11,7 +11,7 @@ import { addExpense, resolveSubDefaults } from '../data/database'
 import { evaluateExpression } from '../data/calcUtils'
 import { useCategories } from '../contexts/CategoryContext'
 import { formatDate, getWeekday } from '../data/dateUtils'
-import type { Expense, ExpenseInput, SubCategoryChild, TransactionType } from '../data/types'
+import type { Expense, ExpenseInput, SubCategoryChild, TransactionType, TxTypeConfig } from '../data/types'
 import type { LocalRow, EditField, EditForm } from './expenseListTypes'
 
 /**
@@ -74,6 +74,13 @@ interface Props {
   lockedDays?: Set<string>
   /** 点击日期行的锁按钮：锁 / 解锁当天（整月锁生效时不会触发） */
   onToggleDayLock?: (date: string) => void
+  /**
+   * 只读模式（空间内他人账 / 云端账目）：隐藏全部写入口（添加 / 编辑 / 删除 / 锁 / 自定义分类），
+   * 只保留展示与折叠交互。记账页不传，行为完全不变。
+   */
+  readOnly?: boolean
+  /** 外部收支类型映射（空间账跨账号，各 owner 的自定义 code 不同）；不传则用当前账号的设置 */
+  txTypeByCodeOverride?: Map<string, TxTypeConfig>
 }
 
 /**
@@ -141,7 +148,7 @@ function collectRunLayout(
   }
 }
 
-export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull, onRefresh, extraDates, autoExpandDates, missingDates, onAddDate, onDeleteDate, onDeleteCategory, hasFilter, searchActive, expandPreset, expandPresetKey, expandCommand, onExpandControlsChange, lockedMonths, lockedDays, onToggleDayLock }: Props) {
+export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull, onRefresh, extraDates, autoExpandDates, missingDates, onAddDate, onDeleteDate, onDeleteCategory, hasFilter, searchActive, expandPreset, expandPresetKey, expandCommand, onExpandControlsChange, lockedMonths, lockedDays, onToggleDayLock, readOnly = false, txTypeByCodeOverride }: Props) {
   const { categories, addSubCategory, addCategory } = useCategories()
   const { paymentMethods, txTypes, defaultExpenseCode } = useSettings()
   const [collapsedMap, setCollapsedMap] = useState<Set<string>>(new Set())
@@ -325,7 +332,7 @@ export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull
   localRowsRef.current = localRows
 
   // 类型 code → 配置 查找表（含未定义的兜底）
-  const txTypeByCode = new Map(txTypes.map((t) => [t.code, t]))
+  const txTypeByCode = txTypeByCodeOverride ?? new Map(txTypes.map((t) => [t.code, t]))
 
   // 某天是否锁定 = 月已锁 或 该天已锁；某天是否被整月锁覆盖（决定日期行锁按钮是否置灰）
   const isDateLocked = (date: string) => !!lockedMonths?.has(date.slice(0, 7)) || !!lockedDays?.has(date)
@@ -791,8 +798,8 @@ export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull
         .sort(([a], [b]) => b.localeCompare(a))
         .map(([date, items]) => {
         const isQuickRow = quickDates.has(date)
-        // 该日期是否锁定（月锁 或 日锁）；锁定后完全只读（锁住的空白天就是「当天无消费」）
-        const locked = isDateLocked(date)
+        // 该日期是否只读（月锁 / 日锁 / 全局只读模式）；只读后隐藏全部写入口
+        const locked = readOnly || isDateLocked(date)
         const monthLocked = isMonthLockedFor(date)
         // 每日小计只统计「计入支出」的记录（与蓝色卡/右栏统计口径一致；收入、不计类型不参与）
         const dayTotal = items.reduce((sum, e) => sum + (txTypeByCode.get(e.type)?.category === 'expense' ? e.amount : 0), 0)
@@ -1025,7 +1032,7 @@ export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull
               {Object.entries(groupedByL1).length === 0 ? (
                 /* 走到这里必定是「未锁定的空白日期」（锁定的空白天在上层已判定为 noSpend、整日只有一行） */
                 <div className="px-4 py-4 text-center">
-                  <button
+                  {!readOnly && <button
                     onClick={(e) => {
                       e.stopPropagation()
                       setAddingDate(addingDate === date ? null : date)
@@ -1039,7 +1046,7 @@ export default function ExpenseList({ expenses, onDelete, onUpdate, onUpdateFull
                   >
                     <span className="text-base leading-none">➕</span>
                     <span>添加</span>
-                  </button>
+                  </button>}
                 </div>
               ) : (
               /* 按 categories 固定顺序排序 */

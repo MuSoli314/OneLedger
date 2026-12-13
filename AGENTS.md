@@ -121,6 +121,7 @@
 | `ARCHITECTURE.md` | 面向开发者的架构说明（命名规范 / 数据流 / 表结构） | 架构变化时同步 |
 | `CHANGELOG.md` | 版本变更记录（Keep a Changelog 格式，最新在最上面） | **每次版本改动必须追加** |
 | `WEB_DEPLOY.md` | 网页版部署指南 | 部署方式变化时同步 |
+| `TEAM_LEDGER_REQUIREMENTS.md` | 团队 / 家庭记账需求说明（v4：已定稿；共享账单空间 + 日期范围自动纳入 + 六项决策已落实） | 需求变更时同步；落地后按正文 §12 更新其余文档 |
 
 ---
 
@@ -160,7 +161,7 @@ OneLedger/
 ├── tsconfig*.json                 # TypeScript 配置（noEmit + 未使用变量/参数报错，include: frontend）
 ├── .oxlintrc.json                 # oxlint 规则
 ├── vercel.json                    # 网页版 SPA 重写（部署用）
-├── README.md / ARCHITECTURE.md / CHANGELOG.md / WEB_DEPLOY.md
+├── README.md / ARCHITECTURE.md / CHANGELOG.md / WEB_DEPLOY.md / TEAM_LEDGER_REQUIREMENTS.md
 └── .github/workflows/release.yml  # 打标签自动构建安装包
 ```
 
@@ -181,6 +182,14 @@ OneLedger/
 
 **P1 统计**
 - 月度总支出 / 总笔数、分类排行榜（带进度条）、每日小计
+
+**团队 / 家庭记账（共享账单空间，路由 `/spaces`）**
+- 建账单空间（名称 + 日期范围，创建者 = admin）、邮箱邀请（角色：管理员 / 普通用户 + 可见性开关）、接受 / 拒绝邀请
+- 同意后其日期范围内账自动纳入；可见性加入后可由 admin / 管理员随时改、即时生效
+- 成员管理（admin 移除任意、管理员只移除普通成员、创建者不可移除）、解散 / 退出空间
+- 空间内账目列表 + 只算支出的统计（总额 / 笔数 / 分类排行 / 按天小计）+ 操作日志摘要（像 git log，无备注原文）
+- 云端结构 `supabase/team_setup.sql`（**需用户在 Supabase 后台执行一次**）；数据层 `data/billSpaces.ts`；需求详见 `TEAM_LEDGER_REQUIREMENTS.md`
+- ⚠️ 个人账在本地 SQLite，成员须点顶部「同步」把账推上云后，别人才看得到
 
 **P2 增强**
 - 趋势图（近 12 月月度折线 + 当月按天双线）

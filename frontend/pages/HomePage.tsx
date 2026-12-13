@@ -4,6 +4,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import DatePicker from '../components/DatePicker'
 import DateRangePicker from '../components/DateRangePicker'
 import StatsPanel from '../components/StatsPanel'
+import ChangeLogPanel from '../components/ChangeLogPanel'
 import MonthOverview from '../components/MonthOverview'
 import HoverTip from '../components/HoverTip'
 import {
@@ -31,7 +32,8 @@ import { applyAmountFilter, parseAmountThreshold, sanitizeAmountInput, type Amou
 import { useSettings } from '../contexts/SettingsContext'
 import { useCategories } from '../contexts/CategoryContext'
 import { useHomeFilter } from '../contexts/HomeFilterContext'
-import type { Expense, ExpenseInput, Budget, TransactionType, RangeMode } from '../data/types'
+import type { Expense, ExpenseInput, Budget, TransactionType, RangeMode, ChangeLogEntry } from '../data/types'
+import { listMyChangeLog, CHANGE_LOG_PAGE_SIZE } from '../data/billSpaces'
 
 // 时间范围选择器里的固定按钮（历史月份和自定义是单独控件）
 const RANGE_PILLS: { key: RangeMode; label: string }[] = [
@@ -57,6 +59,11 @@ export default function HomePage() {
     clearFilters,
   } = useHomeFilter()
   const [expenses, setExpenses] = useState<Expense[]>([])
+  // 个人操作日志（云端 change_log，仅本人；离线记账不产生日志）——服务端分页
+  const [myLogs, setMyLogs] = useState<ChangeLogEntry[]>([])
+  const [logTotal, setLogTotal] = useState(0)
+  const [logPage, setLogPage] = useState(1)
+  const [logLoading, setLogLoading] = useState(false)
   // 数据版本号：每次 loadData() 完成后自增。日历区 / 右栏统计面板用它做刷新信号，
   // 否则编辑/删除/新增后只有蓝色卡片（直接由 expenses 推导）会变，图表不重新查库。
   const [dataVersion, setDataVersion] = useState(0)
@@ -211,6 +218,24 @@ export default function HomePage() {
       setLoading(false)
     }
   }, [range])
+
+  // 个人日志服务端分页加载：翻页只取当前页；失败静默降级，不影响记账主流程
+  const loadLogs = useCallback(async (page: number) => {
+    setLogLoading(true)
+    try {
+      const res = await listMyChangeLog(page, CHANGE_LOG_PAGE_SIZE)
+      setMyLogs(res.rows)
+      setLogTotal(res.total)
+      setLogPage(page)
+    } catch (err) {
+      console.warn('[OneLedger] 个人日志加载失败:', err)
+    } finally {
+      setLogLoading(false)
+    }
+  }, [])
+
+  // 账目变动（dataVersion 自增）后日志回到第 1 页刷新；首次也加载
+  useEffect(() => { void loadLogs(1) }, [loadLogs, dataVersion])
 
   // 某天是否锁定 = 月已锁 或 该天已锁（只要一个成立就是锁的）
   const isDayLocked = useCallback(
@@ -1098,7 +1123,7 @@ export default function HomePage() {
           )}
         </div>
 
-        {/* ===== 右栏（2/5）：分类排行（当月支出图已移到顶部日历区） ===== */}
+        {/* ===== 右栏（2/5）：分类排行 + 个人操作日志（当月支出图已移到顶部日历区） ===== */}
         <div className="lg:col-span-2 space-y-6">
           <StatsPanel
             startDate={range.start}
@@ -1112,6 +1137,22 @@ export default function HomePage() {
             paymentFilter={paymentFilter}
             amountFilterActive={amountFilterActive}
           />
+          <div>
+            <ChangeLogPanel
+              logs={myLogs}
+              total={logTotal}
+              page={logPage}
+              onPageChange={(p) => void loadLogs(p)}
+              pageSize={CHANGE_LOG_PAGE_SIZE}
+              loading={logLoading}
+              title="个人操作日志"
+              badgeClass="text-emerald-700 bg-emerald-100/90"
+              emptyText="还没有操作记录（联网时记账会自动记录）"
+            />
+            <p className="mt-1.5 px-1 text-[11px] text-slate-400">
+              只记录本账号的账目增 / 改 / 删摘要，不含备注原文；离线记的账不会记录。
+            </p>
+          </div>
         </div>
       </div>
 
