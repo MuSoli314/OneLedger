@@ -14,7 +14,7 @@
 |---|---|
 | 是什么 | Windows / macOS 桌面记账应用「一笔」+ 网页版，个人日常消费记录与支出管理 |
 | 技术形态 | Tauri 2 外壳 + React 19 + TypeScript；同一套前端另跑网页版，两者共用 Supabase 云端数据库 |
-| 当前版本 | v2.5.0（唯一权威：`backend/tauri.conf.json` 的 `version`） |
+| 当前版本 | v2.6.0（唯一权威：`backend/tauri.conf.json` 的 `version`） |
 | 桌面版跑起来 | `npm run tauri:dev` |
 | 浏览器里跑起来 | `npm run dev` |
 | 数据存哪 | **Supabase 云端 PostgreSQL**（免费版），桌面版与网页版**共用同一份账本**，按账号隔离；需邮箱登录 |

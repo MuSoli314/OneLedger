@@ -9,9 +9,9 @@
 
 ---
 
-## [未发布] — 离线优先改造（本地 SQLite 工作库 + 手动同步）
+## [2.6.0] - 2026-12-13 — 离线优先改造 + 账单空间 + 按账号分库隔离
 
-> 目前停留在工作区、尚未打 tag 发版；版本号仍为 2.5.0。本段先记录改动内容，正式发版时补齐版本号与日期。
+> 本版含离线优先本地库、手动同步、团队 / 家庭共享账单空间，并修复切换账号串数据、旧账找回与同步分类重名冲突。版本号已同步至 `tauri.conf.json` 与 `Cargo.toml`。
 
 ### 变更
 - **日常读写从云端改回本地**：桌面（Tauri SQL 插件）/ 网页（sql.js + IndexedDB）共用一套本地 SQLite，日常记账、统计、节假日判定不联网；Supabase 只在点顶栏「同步」按钮时推拉，不再每次读写都走网络。
@@ -34,6 +34,7 @@
 - **操作日志改为服务端分页**：`listMyChangeLog` / `listChangeLog` 接 `(page, pageSize)`，用 Supabase `.range()` + `.select(count:'exact')` 只取当前页并返回 RLS 可见的总数——**取消原 200 条硬上限，任意条数都能翻页**；`ChangeLogPanel` 改为受控组件（`logs` + `total` + `page` + `onPageChange`，翻页由父组件重新请求云端，带加载中提示）；HomePage 日志独立于主数据加载、`dataVersion` 变化时回第 1 页，SpaceDataView 切换空间回第 1 页。新增 `ChangeLogPage` 类型与 `CHANGE_LOG_PAGE_SIZE` 常量。RLS 与表结构不变，无需重跑 SQL。
 - **日志分页控件升级为页码导航**：`ChangeLogPanel` 底部由「上一页 / 下一页」改为 `« ‹ [3 页码] › »` 页码导航——`«` 首页 / `»` 末页，`‹` 往前 5 页 / `›` 往后 5 页（越界夹回），中间固定 3 个页码（当前页居中，开头 / 结尾页补齐、当前页落到边上但不越界；点相邻页码即上 / 下一页），当前页高亮；所有符号带 `title` 悬浮提示；右侧加跳页输入框（输入页码回车或点「跳」，越界夹回有效范围，点当前页 / 加载中不请求）。两个页面的日志同时生效，props 不变、无需改调用方。
 - **修复：切换账号串数据**（离线优先改造的回归）——根因是所有账号共用一个本地库（网页 IndexedDB 固定键 / 桌面固定文件名），切账号只重置内存连接没清库，记账页读本地库无身份过滤，导致 B 能看到 A 的账；身份缓存 `getUserId()` 也从未清过。**按账号分库根治**：网页版键 `sqlite_db_<uid>`、桌面版 `one_ledger_<uid>.db`；`localDb.getDb()` 每次直接问 Supabase 拿当前 uid（不走缓存），发现 `connectedOwner` 变化即自动 `resetDb()` 切库（上层忘重置也不串号）；新增 `webDb.resetWebDb()`，自动保存监听改为全局只装一次、始终存当前账号（切账号不累积旧监听、不丢新数据）。**三重缓存清理**：`resetCache()` 一并调 `clearUserIdCache()` 清云端身份；`AuthContext.applySession` 记住上个 uid，变化即 `resetCache()`（覆盖切账号 / 退出 / 多标签页登出）。新账号空库会触发 `doInit` 的首次同步自动拉回自己的云端数据。无需重跑 SQL。
+- **修复：同步拉回分类时重名冲突**（code 2067 `UNIQUE constraint failed: categories.name`）——合并旧账后首次同步，push 已把账全部上传成功，但 pull 阶段云端分类按 `sync_id` 在本地查不到就尝试 INSERT，撞上本地同名分类唯一约束报「同步失败」（误导：账其实已上传成功）。`sync.ts` 两处云端下拉插入改为「冲突则按 sync_id 对齐更新」：先按 name 查本地已有的行，命中则回填其 `sync_id` / `updated_at` 而不是插入，避免重复分类与约束报错。
 
 ---
 
